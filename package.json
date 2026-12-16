@@ -1,0 +1,22 @@
+{
+  "name": "payfactor-rbp-react",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "api": "php -S 127.0.0.1:8090 -t public",
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "bootstrap-icons": "^1.11.3",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5",
+    "react-router-dom": "^7.14.2",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.10"
+  }
+}
