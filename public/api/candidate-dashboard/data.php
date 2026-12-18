@@ -17,30 +17,38 @@ function candidateDashboard(string $method, array $request, array $user): array
     $department = trim((string) ($user['department'] ?? ''));
     $department = in_array($department, ['', '0'], true) ? null : $department;
     $access = $documentStaffOnly ? 'documentStaff.identityId = ?' : '(
-        ? IN (candidate.createdBy, candidate.hmUserId, candidate.hrUserId, documentStaff.identityId)
-        OR candidate.departmentCode = ?
+        ? IN (applicant.createdBy, requisition.createdBy, hiringManager.identityId, recruiter.identityId, documentStaff.identityId)
+        OR COALESCE(candidate.departmentCode, posting.departmentCode) = ?
         OR EXISTS (
             SELECT 1 FROM vw_rbp_interviewMaster AS assignment
-            WHERE assignment.stId = candidate.stId AND assignment.identityId = ?
+            WHERE assignment.stId = applicant.id AND assignment.identityId = ?
         )
     )';
     $queue = array_column(selectRows("
-        SELECT candidate.stId, candidate.fullName, candidate.departmentName AS DeptName, candidate.title,
-               candidate.decName, candidate.decDesc, candidate.stageLine, candidate.mode, candidate.createdBy,
+        SELECT applicant.id AS stId, applicant.fullName, COALESCE(candidate.departmentName, posting.departmentName) AS DeptName,
+               COALESCE(candidate.title, posting.title) AS title,
+               COALESCE(candidate.decName, 'Application Collection') AS decName,
+               COALESCE(candidate.decDesc, 'Pending') AS decDesc, COALESCE(candidate.stageLine, 1) AS stageLine,
+               candidate.mode, applicant.createdBy,
                EXISTS (
                    SELECT 1 FROM candidateMovement AS hire
-                   WHERE hire.stId = candidate.stId AND hire.decisionCode = 'HIRED' AND hire.status = 1
+                   WHERE hire.stId = applicant.id AND hire.decisionCode = 'HIRED' AND hire.status = 1
                ) AS isHired,
-               candidate.hmName, candidate.hmUserId, candidate.hrName, candidate.hrUserId,
+               COALESCE(candidate.hmName, posting.hmName) AS hmName, hiringManager.identityId AS hmUserId,
+               COALESCE(candidate.hrName, posting.hrName) AS hrName, recruiter.identityId AS hrUserId,
                CONCAT_WS(' ', documentStaff.firstName, documentStaff.middleName, documentStaff.lastName) AS docuName,
                documentStaff.identityId AS docuUser, candidate.interViewers, candidate.offerApprovers
-        FROM vw_rbp_candidate_dashboard AS candidate
-        JOIN (
+        FROM sourcingtrackermaster AS applicant
+        LEFT JOIN (
             SELECT stId, MAX(rowNum) AS rowNum
             FROM vw_rbp_candidate_dashboard
             GROUP BY stId
-        ) AS latest ON latest.stId = candidate.stId AND latest.rowNum = candidate.rowNum
-        LEFT JOIN jobRequestMaster AS requisition ON requisition.id = candidate.jobReqId
+        ) AS latest ON latest.stId = applicant.id
+        LEFT JOIN vw_rbp_candidate_dashboard AS candidate ON candidate.stId = latest.stId AND candidate.rowNum = latest.rowNum
+        LEFT JOIN vw_rbp_source_tracker AS posting ON posting.jobReqId = applicant.jobReqId
+        LEFT JOIN jobRequestMaster AS requisition ON requisition.id = applicant.jobReqId
+        LEFT JOIN identity AS hiringManager ON hiringManager.code = requisition.hmCode
+        LEFT JOIN identity AS recruiter ON recruiter.code = requisition.hrCode
         LEFT JOIN identity AS documentStaff ON documentStaff.code = requisition.docuCode
         WHERE $access", $documentStaffOnly ? [$actor] : [$actor, $department, $actor]), null, 'stId');
     $id = $request['id'] ?? null;

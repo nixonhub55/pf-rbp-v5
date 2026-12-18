@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, errorMessage, type Row, useApi } from '../app/api';
+import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, Table, Tabs } from '../shared/components';
 
 const endpoint = 'candidate-engagement';
@@ -7,27 +7,30 @@ const route = 'candidateEngagement';
 const columns = { fullname: 'Candidate', channelName: 'Channel', jobFamilyName: 'Family',
     title: 'Position', aging: 'Aging', status: 'Status' };
 type Detail = { candidate: Row; touchPoints: Row[]; logs: Row[]; heat: number; eligibilityRemarks: string };
-type Change = { title: string; body: object; close?: boolean; warning?: string };
+type Change = { title: string; body: object; applicantUpdate?: boolean; warning?: string };
 const field = 'rbp-field w-full px-3! py-2!';
 
 export function CandidateEngagement({ csrf }: { csrf: string }) {
     const [id, setId] = useState('');
     const [revision, setRevision] = useState(0);
+    const [notice, setNotice] = useState('');
     const { data, error } = useApi<{ rows: Row[] }>(endpoint, { route }, revision);
     if (error) return <Notice error>{error}</Notice>;
     if (!data) return <Notice>Loading candidates…</Notice>;
     const open = (row: Row) => setId(String(row.stId ?? ''));
     return <>
+        {notice && <Notice>{notice}</Notice>}
         <Table columns={columns} rows={data.rows} onRowClick={open} rowAction={row =>
             <Action action="view" label="Open candidate" disabled={!row.stId} onClick={() => open(row)} />} />
-        {id && <CandidateDetail key={id} id={id} csrf={csrf} onBack={() => setId('')} onDecision={() => {
+        {id && <CandidateDetail key={id} id={id} csrf={csrf} onBack={() => setId('')} onDecision={message => {
             setId('');
+            setNotice(message);
             setRevision(current => current + 1);
         }} />}
     </>;
 }
 
-function CandidateDetail({ id, csrf, onBack, onDecision }: { id: string; csrf: string; onBack: () => void; onDecision: () => void }) {
+function CandidateDetail({ id, csrf, onBack, onDecision }: { id: string; csrf: string; onBack: () => void; onDecision: (message: string) => void }) {
     const [tab, setTab] = useState(0);
     const [revision, setRevision] = useState(0);
     const [pending, setPending] = useState<Change>();
@@ -40,15 +43,15 @@ function CandidateDetail({ id, csrf, onBack, onDecision }: { id: string; csrf: s
         setFailure('');
         setPending(change);
     }
-    async function save() {
+    async function save(sendApplicantEmail: boolean) {
         if (!pending || busy) return;
         setBusy(true);
         try {
-            await api(endpoint, { route }, { csrf, body: { ...pending.body, id } });
+            const result = await api<EmailResult>(endpoint, { route }, { csrf, body: { ...pending.body, id, sendApplicantEmail } });
             setPending(undefined);
-            if (pending.close) {
+            if (pending.applicantUpdate) {
                 window.dispatchEvent(new Event('rbp-requisition-changed'));
-                onDecision();
+                onDecision(withEmailWarning('Candidate engagement decision saved.', result));
             } else {
                 setRevision(current => current + 1);
             }
@@ -83,6 +86,7 @@ function CandidateDetail({ id, csrf, onBack, onDecision }: { id: string; csrf: s
                         })} />} />}
             </Tabs>}
             {pending && <Confirm title={pending.title} warning={pending.warning}
+                email={pending.applicantUpdate ? 'Confirming will email this decision to the applicant.' : undefined}
                 onCancel={() => setPending(undefined)} onSave={save} busy={busy} error={failure} />}
         </section>
     </dialog>;
@@ -111,7 +115,7 @@ function EngagementOverview({ data, onConfirm }: { data: Detail; onConfirm: (cha
             {(['Approve applicant', 'Drop', 'Park'] as const).map((label, index) =>
                 <Action key={label} action={index === 1 ? 'delete' : index === 0 ? 'save' : 'view'} label={label}
                     disabled={!heat || (index === 0 && !remarks.trim())} onClick={() => onConfirm({
-                        title: `${label}?`, close: true, body: { operation: 'decision', decision: index + 1, heat, remarks },
+                        title: `${label}?`, applicantUpdate: true, body: { operation: 'decision', decision: index + 1, heat, remarks },
                     })} />)}
         </FormActions>
     </div>;

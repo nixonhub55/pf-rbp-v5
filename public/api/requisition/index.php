@@ -36,7 +36,7 @@ try {
     if ($mode === 'integrated' && $missingTable && str_contains($detail, 'vw_rbp_pf_position_mapping')) {
         throw new ApiError('Payfactor position mapping is missing for this database. Ask your administrator to configure position departments, cost centers, and levels.', 503);
     }
-    if ($mode === 'integrated' && $missingTable && str_contains($detail, 'rbpPayfactorPositionSalaryBand')) {
+    if ($mode === 'integrated' && $missingTable && stripos($detail, 'rbpPayfactorPositionSalaryBand') !== false) {
         throw new ApiError('Payfactor salary band mapping is missing for this database. Ask your administrator to install the salary band mapping table.', 503);
     }
     throw $error;

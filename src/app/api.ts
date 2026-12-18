@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 export type Mode = 'standalone' | 'integrated';
-export type MenuItem = { label: string; route: string; icon: string; dashboard?: boolean };
+export type MenuItem = { label: string; route: string; icon: string; dashboard?: boolean; section?: 'Settings' };
 export type MenuGroup = { label: string; icon: string; items: MenuItem[] };
 export type User = { id: string; name: string; role: number; menu: MenuGroup[] };
 export type Session = {
@@ -45,6 +45,12 @@ export async function api<T>(
 }
 
 export const errorMessage = (error: unknown): string => error instanceof Error ? error.message : 'The request failed.';
+
+export type EmailResult = { emailWarning?: string };
+
+export function withEmailWarning(message: string, result: EmailResult): string {
+    return result.emailWarning ? `${message} ${result.emailWarning}` : message;
+}
 
 export function useApi<T>(action: string, query: Record<string, string>, revision = 0) {
     const queryKey = JSON.stringify(query);

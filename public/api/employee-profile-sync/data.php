@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../onboarding-handover/data.php';
+
 function syncedEmployeeProfileIds(array $ids): array
 {
     if ($ids === []) {
@@ -16,12 +18,12 @@ function syncedEmployeeProfileIds(array $ids): array
         WHERE profile.stId IN ($placeholders) AND employee.identityId <> ''", $ids), 'stId');
 }
 
-function pendingEmployeeProfileOffers(string $actor): array
+function pendingEmployeeProfileOffers(array $user): array
 {
     $candidates = [];
     // Ready for Day 1 moves the candidate from onboarding (13) to hired (15).
     foreach ([13, 15] as $mode) {
-        foreach (procedureRows('sp_offerPackageMaster', [$mode, ...array_fill(0, 13, 0), $actor]) as $row) {
+        foreach (onboardingOfferRows($mode, $user) as $row) {
             if ($row['aprvrRspnsCount'] == $row['aprvrCount'] && (string) $row['offPckgResponseCode'] === '1') {
                 $candidates[$row['stId']] ??= $row;
             }
@@ -34,8 +36,8 @@ function employeeProfileSync(string $method, array $query, array $input, array $
 {
     $actor = $user['id'];
     $candidates = array_map(static fn (array $row): array => [
-        'canEdit' => canEditDepartment($user, candidateDepartment($row, $actor)),
-    ] + array_intersect_key($row, array_flip(['stId', 'fullname', 'jobTitle', 'isStarted'])), pendingEmployeeProfileOffers($actor));
+        'canEdit' => !empty($row['isAssignedDocumentSpecialist']) || canEditDepartment($user, candidateDepartment($row, $actor)),
+    ] + array_intersect_key($row, array_flip(['stId', 'fullname', 'jobTitle', 'isStarted'])), pendingEmployeeProfileOffers($user));
     if ($method === 'GET' && !isset($query['id'])) {
         return ['candidates' => array_values($candidates)];
     }

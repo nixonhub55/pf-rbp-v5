@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../recruitment-mail.php';
+
 function onboardingOrientation(string $method, array $query, array $input, array $user): array
 {
     $actor = $user['id'];
@@ -67,5 +69,10 @@ function onboardingOrientation(string $method, array $query, array $input, array
     }
     procedureRows('sp_startDateAndOrientation', [$mode, 0, $id, $start, $time, $probation, $type, $choices['checklist'],
         $choices['contacts'], $mode === 5 ? 1 : 0, 1, $actor], true);
-    return ['saved' => true];
+    if ($mode !== 5) {
+        return ['saved' => true];
+    }
+    $label = array_column($times, 'txt', 'val')[$time] ?? $time;
+    return recruitmentApplicantUpdate($input, $id, 'Your start date and orientation',
+        "Your start date is confirmed for $start at $label. Orientation is $type. Contact your recruitment team for joining instructions.");
 }

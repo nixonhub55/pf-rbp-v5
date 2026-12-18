@@ -73,8 +73,8 @@ function recruitmentSetupForms(string $route, string $mode): array
         'interviewStages' => [
             'stages' => $group('Interview stages', 'sp_interviewStages', 12,
                 [$code, $department, $name, $field('type', 'Interview type', 'interviewType'), $field('duration', 'Duration (minutes)', 'number'),
-                    $field('mode', 'Interview mode', 'interviewMode'), $field('role', 'Interviewer role', 'interviewRole'),
-                    $field('scorecards', 'Scorecards', 'scorecards'), $status],
+                    $field('mode', 'Interview mode', 'interviewMode'), $field('role', 'Interviewer role', 'interviewRole', 'jsonRoles'),
+                    $field('scorecards', 'Scorecards', 'scorecards', 'jsonScoreCard'), $status],
                 ['code', 'department', 'name', 'type', 'duration', 'mode', 'role', 'scorecards', 'status'],
                 ['detailMode' => -1, 'readActor' => true]),
             'scorecards' => $group('Scorecards', 'sp_scoreCardMaster', 7,

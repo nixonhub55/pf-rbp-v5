@@ -14,6 +14,10 @@ function settings(string $route, string $mode, array $user, string $method, arra
         'setupLocationDetails' => ['locations', true],
         'setupCostCenters' => ['cost-centers', false],
         'setupCostCentersDetails' => ['cost-centers', true],
+        'setupBandReference' => ['bands', false],
+        'setupBandReferenceDetails' => ['bands', true],
+        'setupPostingChannelsList' => ['posting-channels', false],
+        'setupPostingChannelDetails' => ['posting-channels', true],
         'setupDepartmentAndCostCenter' => ['departments', false],
         'setupdepartmentAndCostCenterDetails' => ['departments', true],
         'setupPositionAndLevels' => ['positions', false],
@@ -22,7 +26,7 @@ function settings(string $route, string $mode, array $user, string $method, arra
     [$section, $detail] = $routes[$route] ?? throw new ApiError('Settings page not found.', 404);
     $integrated = $mode === 'integrated';
     $id = $detail ? settingsId($input['id'] ?? $_GET['id'] ?? '') : '0';
-    $mapping = in_array($section, ['departments', 'cost-centers', 'positions'], true);
+    $mapping = in_array($section, ['departments', 'positions'], true);
     if ($method === 'POST') {
         if (!$detail || $section === 'departments' || ($integrated && $mapping)) {
             throw new ApiError('This setting is managed at its source.', 403);
@@ -70,11 +74,16 @@ function settings(string $route, string $mode, array $user, string $method, arra
         ];
     }
 
+    if ($section === 'posting-channels') {
+        return postingChannelSettings($detail, $id, $user);
+    }
+
     [$procedure, $length] = match ($section) {
         'employment' => ['sp_employmentMaster', 9],
         'work-mode' => ['sp_workmodeMaster', 7],
         'locations' => ['sp_locationMaster', 12],
         'cost-centers' => ['sp_costCenterMaster', 8],
+        'bands' => ['sp_bandMaster', 9],
     };
     if (!$detail) {
         $rows = procedureRows($procedure, array_fill(0, $length, 0));
@@ -87,7 +96,9 @@ function settings(string $route, string $mode, array $user, string $method, arra
     }
     $params = array_fill(0, $length, 0);
     $params[1] = $numericId;
-    $record = $numericId === -1 ? (object) [] : (procedureRows($procedure, $params)[0] ?? null);
+    $record = $numericId === -1 ? (object) [] : (($section === 'bands'
+        ? selectRows('SELECT id, code, name, `min`, mid, `max`, status FROM bandMaster WHERE id = ?', [$numericId])
+        : procedureRows($procedure, $params))[0] ?? null);
     if ($record === null) {
         throw new ApiError('Setting not found.', 404);
     }
@@ -103,7 +114,9 @@ function settings(string $route, string $mode, array $user, string $method, arra
         'cost-centers' => [
             'code' => procedureRows('sp_pf_mapping_txt_and_value', [12]),
             'deptCode' => procedureRows('sp_rpb_department', [0, 0]),
-            'locationCode' => procedureRows('sp_locationMaster', array_fill(0, 12, 0)),
+            'locationCode' => $numericId === -1
+                ? selectRows('SELECT DISTINCT code, location FROM locationMaster WHERE status = 1 ORDER BY location, code')
+                : procedureRows('sp_locationMaster', array_fill(0, 12, 0)),
         ],
         default => [],
     };
@@ -114,7 +127,8 @@ function settingAuthorAccess(string $section, string $id, array $user): bool
 {
     $table = match ($section) {
         'positions' => 'positionLvlMaster', 'employment' => 'employmentMaster', 'work-mode' => 'workmodeMaster',
-        'locations' => 'locationMaster', 'cost-centers' => 'costCenterMaster',
+        'locations' => 'locationMaster', 'cost-centers' => 'costCenterMaster', 'bands' => 'bandMaster',
+        'posting-channels' => 'postChanelMaster',
     };
     $key = $section === 'positions' ? 'code' : 'id';
     static $authors = [];
@@ -164,8 +178,6 @@ function integratedSettings(string $section, bool $detail, string $id): array
             ? selectRows("SELECT DISTINCT costCode AS code, costName FROM $view
                           WHERE departmentCode = ? AND costCode IS NOT NULL ORDER BY costName", [$id])
             : selectRows("SELECT DISTINCT departmentCode, departmentName FROM $view ORDER BY departmentName"),
-        'cost-centers' => selectRows("SELECT DISTINCT costCode AS code, costName, departmentName FROM $view
-                                      WHERE costCode IS NOT NULL ORDER BY departmentName, costName"),
         'positions' => selectRows("SELECT DISTINCT positionCode AS code, positionName, departmentName,
                                           positionLevel AS levels FROM $view ORDER BY departmentName, positionName"),
     };
@@ -201,6 +213,165 @@ function settingChoice(array $values, string $key, array $options): string
     return $value;
 }
 
+function addCostCenterLocations(string $code, string $department, array $input, string $actor): void
+{
+    $locations = $input['locationCodes'] ?? [$input['locationCode'] ?? null];
+    if (!is_array($locations) || !array_is_list($locations) || $locations === []
+        || array_filter($locations, static fn ($location): bool => !is_string($location) || trim($location) === '')) {
+        throw new ApiError('Select at least one available location.', 422);
+    }
+    $locations = array_values(array_unique($locations));
+    $placeholders = implode(', ', array_fill(0, count($locations), '?'));
+    $available = selectRows("SELECT DISTINCT code FROM locationMaster WHERE status = 1 AND code IN ($placeholders)", $locations);
+    if (array_diff($locations, array_column($available, 'code')) !== []) {
+        throw new ApiError('One or more selected locations are unavailable. Reload the form and try again.', 422);
+    }
+    $default = settingChoice($input, 'isDefault', ['0', '1']);
+    $db = db();
+    $lock = "CONCAT(SUBSTR(DATABASE(), 1, 40), ':rbp:cost-centers')";
+    if ((int) $db->query("SELECT GET_LOCK($lock, 5)")->fetchColumn() !== 1) {
+        throw new ApiError('Another cost center assignment is being saved. Try again shortly.', 409);
+    }
+    try {
+        $existing = selectRows("SELECT locationCode FROM costCenterMaster WHERE code = ? AND deptCode = ?
+            AND locationCode IN ($placeholders) LIMIT 1", [$code, $department, ...$locations]);
+        if ($existing !== []) {
+            throw new ApiError("This cost center is already assigned to location {$existing[0]['locationCode']} in this department.", 409);
+        }
+        $rows = implode(', ', array_fill(0, count($locations), '(?, ?, ?, ?, ?)'));
+        $params = [];
+        foreach ($locations as $location) {
+            array_push($params, $code, $department, $location, $default, $actor);
+        }
+        $db->prepare("INSERT INTO costCenterMaster (code, deptCode, locationCode, isDefault, createdBy) VALUES $rows")
+            ->execute($params);
+    } finally {
+        $db->query("SELECT RELEASE_LOCK($lock)")->closeCursor();
+    }
+}
+
+const POSTING_CHANNEL_KITS = ['PDF', 'Snippet', 'UTM'];
+
+function postingChannelSettings(bool $detail, string $id, array $user): array
+{
+    if (!$detail) {
+        $rows = selectRows("SELECT id, code, chanel, defaultExpiry, postType, applyMethod,
+            CASE WHEN status = 1 THEN 'Active' ELSE 'Inactive' END AS status FROM postChanelMaster ORDER BY id");
+        return ['rows' => array_map(static fn (array $row): array =>
+            ['canEdit' => settingAuthorAccess('posting-channels', (string) $row['id'], $user)] + $row, $rows), 'editable' => true];
+    }
+    if ($id === '-1') {
+        return ['record' => (object) []];
+    }
+    $record = selectRows('SELECT id, code, chanel, defaultExpiry, postType, applyMethod, postingKits, status, createdBy
+        FROM postChanelMaster WHERE id = ? LIMIT 1', [$id])[0] ?? null;
+    if ($record === null) {
+        throw new ApiError('Posting channel not found.', 404);
+    }
+    requireRecordAuthor($user, $record['createdBy']);
+    $kits = json_decode($record['postingKits'], true);
+    foreach (POSTING_CHANNEL_KITS as $kit) {
+        $record[$kit] = is_array($kits) && in_array($kit, $kits, true) ? '1' : '0';
+    }
+    unset($record['postingKits'], $record['createdBy']);
+    $record['postType'] ??= '';
+    $record['applyMethod'] ??= '';
+    return ['record' => $record];
+}
+
+function savePostingChannel(string $id, array $input, string $actor): void
+{
+    $code = settingText($input, 'code', 30, true);
+    $name = settingText($input, 'chanel', 60, true);
+    $expiryInput = $input['defaultExpiry'] ?? null;
+    $expiry = is_string($expiryInput) ? filter_var($expiryInput, FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 1, 'max_range' => 2147483647]]) : false;
+    if ($expiry === false) {
+        throw new ApiError('Enter a positive whole number of expiry days.', 422);
+    }
+    $type = settingChoice($input, 'postType', ['', 'Internal', 'Linked', 'Manual']);
+    $application = settingChoice($input, 'applyMethod', ['', 'Internal', 'External']);
+    $status = settingChoice($input, 'status', ['0', '1']);
+    $kits = array_values(array_filter(POSTING_CHANNEL_KITS,
+        static fn (string $kit): bool => settingChoice($input, $kit, ['0', '1']) === '1'));
+    $values = [$name, $expiry, $type ?: null, $application ?: null, json_encode($kits, JSON_THROW_ON_ERROR), $status];
+
+    $db = db();
+    if ($id !== '-1') {
+        $record = selectRows('SELECT code FROM postChanelMaster WHERE id = ? LIMIT 1', [$id])[0] ?? null;
+        if ($record === null) {
+            throw new ApiError('Posting channel not found.', 404);
+        }
+        if ($code !== $record['code']) {
+            throw new ApiError('Posting channel codes are fixed after creation.', 422);
+        }
+        $db->prepare('UPDATE postChanelMaster SET chanel = ?, defaultExpiry = ?, postType = ?, applyMethod = ?,
+            postingKits = ?, status = ? WHERE id = ? AND code = ?')->execute([...$values, $id, $code]);
+        return;
+    }
+
+    $lock = "CONCAT(SUBSTR(DATABASE(), 1, 40), ':rbp:posting-channels')";
+    if ((int) $db->query("SELECT GET_LOCK($lock, 5)")->fetchColumn() !== 1) {
+        throw new ApiError('Another posting channel is being saved. Try again shortly.', 409);
+    }
+    try {
+        if (selectRows('SELECT id FROM postChanelMaster WHERE code = ? LIMIT 1', [$code]) !== []) {
+            throw new ApiError('This posting channel code is already in use.', 409);
+        }
+        $db->prepare('INSERT INTO postChanelMaster (code, chanel, defaultExpiry, postType, applyMethod, postingKits, status, createdBy)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)')->execute([$code, ...$values, $actor]);
+    } finally {
+        $db->query("SELECT RELEASE_LOCK($lock)")->closeCursor();
+    }
+}
+
+function saveBandReference(string $id, string $code, array $input, string $actor): void
+{
+    $name = settingText($input, 'name', 20, true);
+    $status = settingChoice($input, 'status', ['0', '1']);
+    $amounts = [];
+    foreach (['min' => 'Minimum', 'mid' => 'Midpoint', 'max' => 'Maximum'] as $field => $label) {
+        $amount = $input[$field] ?? null;
+        if (!is_string($amount) || !preg_match('/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?$/iD', $amount)
+            || (float) $amount > 3.4028234663852886e38) {
+            throw new ApiError("$label must be a valid nonnegative amount.", 422);
+        }
+        $amounts[] = (float) $amount;
+    }
+    [$minimum, $midpoint, $maximum] = $amounts;
+    if ($minimum > $midpoint || $midpoint > $maximum) {
+        throw new ApiError('Enter amounts in order from minimum to midpoint to maximum.', 422);
+    }
+
+    $db = db();
+    if ($id !== '-1') {
+        $record = selectRows('SELECT code FROM bandMaster WHERE id = ? LIMIT 1', [$id])[0] ?? null;
+        if ($record === null) {
+            throw new ApiError('This band is unavailable.', 404);
+        }
+        if ($code !== $record['code']) {
+            throw new ApiError('Band codes are fixed after creation.', 422);
+        }
+        $db->prepare('UPDATE bandMaster SET name = ?, `min` = ?, mid = ?, `max` = ?, status = ?
+            WHERE id = ? AND code = ?')->execute([$name, ...$amounts, $status, $id, $code]);
+        return;
+    }
+
+    $lock = "CONCAT(SUBSTR(DATABASE(), 1, 40), ':rbp:bands')";
+    if ((int) $db->query("SELECT GET_LOCK($lock, 5)")->fetchColumn() !== 1) {
+        throw new ApiError('Another band is being saved. Try again shortly.', 409);
+    }
+    try {
+        if (selectRows('SELECT id FROM bandMaster WHERE code = ? LIMIT 1', [$code]) !== []) {
+            throw new ApiError('This band code is already in use.', 409);
+        }
+        $db->prepare('INSERT INTO bandMaster (code, name, `min`, mid, `max`, status, createdBy)
+            VALUES (?, ?, ?, ?, ?, ?, ?)')->execute([$code, $name, ...$amounts, $status, $actor]);
+    } finally {
+        $db->query("SELECT RELEASE_LOCK($lock)")->closeCursor();
+    }
+}
+
 function saveSetting(string $section, string $id, array $input, string $actor): void
 {
     $text = static fn (string $key, int $max, bool $required = false): string =>
@@ -227,7 +398,19 @@ function saveSetting(string $section, string $id, array $input, string $actor): 
     if (!preg_match('/^(?:-1|[1-9][0-9]{0,9})$/D', $id) || (int) $id > 2147483647) {
         throw new ApiError('Invalid setting ID.', 422);
     }
+    if ($section === 'posting-channels') {
+        savePostingChannel($id, $input, $actor);
+        return;
+    }
     $code = $text('code', 10, true);
+    if ($section === 'bands') {
+        saveBandReference($id, $code, $input, $actor);
+        return;
+    }
+    if ($section === 'cost-centers' && $id === '-1') {
+        addCostCenterLocations($code, $text('deptCode', 30, true), $input, $actor);
+        return;
+    }
     [$procedure, $params] = match ($section) {
         'employment' => ['sp_employmentMaster', [$code, $text('description', 100),
             $optional('requiresEndDate'), $optional('benefits'), $flag('countsToPlan'), $flag('status')]],

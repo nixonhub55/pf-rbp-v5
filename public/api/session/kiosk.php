@@ -29,7 +29,7 @@ function kioskHandoffClaims(string $handoff, string $secret, array $databases, i
 function acceptKioskHandoff(): void
 {
     $handoff = $_COOKIE['rbp_kiosk_handoff'] ?? null;
-    if (!is_string($handoff) || appConfig('RBP_MODE', '0') !== '0') {
+    if (!is_string($handoff) || configuredRbpMode() !== 'integrated') {
         return;
     }
 
@@ -40,7 +40,7 @@ function acceptKioskHandoff(): void
     }
 
     session_regenerate_id(true);
-    $_SESSION = ['mode' => 'integrated', 'kioskDatabase' => $claims['database']];
+    $_SESSION = ['kioskDatabase' => $claims['database']];
     try {
         $roles = procedureRows('sp_rbpUserRoles', [11, 0, 0, 0, 0, 0, $claims['identity']]);
         $role = $roles === [] ? [] : end($roles);

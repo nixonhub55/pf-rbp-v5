@@ -182,6 +182,14 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
 
     if ($method === 'GET') {
         $values = setupValues($form['fields'], $record, $department);
+        if ($section === 'stages') {
+            foreach ($options['interviewType'] as $option) {
+                if (strcasecmp($option['value'], $values['type']) === 0) {
+                    $values['type'] = $option['value'];
+                    break;
+                }
+            }
+        }
         if ($section === 'questions') {
             foreach ($values['questions'] as &$question) {
                 $question['mode'] = screeningQuestionMode($question['mode'], $values['mode'], $question['ans'] !== []);
@@ -213,6 +221,9 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
 
 function setupRows(array $form, string $actor, string $department, string $id = ''): array
 {
+    if ($id !== '' && $form['procedure'] === 'sp_interviewStages') {
+        return selectRows('SELECT * FROM interviewStages WHERE id = ?', [$id]);
+    }
     $params = array_fill(0, $form['count'], 0);
     $params[0] = $id !== '' ? ($form['detailMode'] ?? $form['readMode'] ?? 0) : ($form['readMode'] ?? 0);
     $params[1] = $id === '' ? 0 : $id;
@@ -521,7 +532,10 @@ function setupOptions(array $fields, array $user, ?array $checklistScope = null)
         $choices = [];
         foreach ($rows as $row) {
             if (isset($row[$key])) {
-                $choices[(string) $row[$key]] = ['value' => (string) $row[$key], 'label' => (string) ($row[$label] ?? $row[$key])];
+                $text = (string) ($row[$label] ?? $row[$key]);
+                $role = $kind === 'approver' ? trim((string) ($row['roleName'] ?? '')) : '';
+                $choices[(string) $row[$key]] = ['value' => (string) $row[$key],
+                    'label' => $role !== '' ? "$text ($role)" : $text];
             }
             if ($kind === 'taskItems' && isset($row['code'])) {
                 foreach (setupArray($row['jsonContent'] ?? []) as $item) {
@@ -626,6 +640,14 @@ function setupValidate(array $fields, mixed $input, array $options, string $depa
                     throw new ApiError('Select each task group only once per checklist.', 422);
                 }
             }
+            foreach ($field['children'] as $child) {
+                if ($child['kind'] === 'approver') {
+                    $codes = array_column($values[$key], $child['key']);
+                    if (count($codes) !== count(array_unique($codes))) {
+                        throw new ApiError('Select each approver only once per approval route.', 422);
+                    }
+                }
+            }
         } elseif (setupMulti($kind)) {
             if (!is_array($value) || !array_is_list($value) || count($value) > 250
                 || array_filter($value, static fn ($item): bool =>
@@ -651,6 +673,22 @@ function setupSave(array $form, string $id, array $values, array $user): void
     $actor = $user['id'];
     $dept = (string) $user['department'];
     $json = static fn (array $value): string => json_encode($value, JSON_THROW_ON_ERROR);
+    if ($form['procedure'] === 'sp_interviewStages' && $id !== '') {
+        $stage = selectRows('SELECT code, type, createdBy FROM interviewStages WHERE id = ?', [$id])[0] ?? null;
+        if ($stage === null) {
+            throw new ApiError('Interview stage not found.', 404);
+        }
+        requireRecordAuthor($user, $stage['createdBy']);
+        if ($values['code'] !== $stage['code']) {
+            throw new ApiError('The interview stage code is fixed because interview templates can reference it.', 422);
+        }
+        $type = strcasecmp($stage['type'], $values['type']) === 0 ? $stage['type'] : $values['type'];
+        db()->prepare('UPDATE interviewStages SET deptCode = ?, name = ?, type = ?, duration = ?,
+            mode = ?, jsonRoles = ?, jsonScoreCard = ?, status = ? WHERE id = ? AND createdBy = ? AND code = ?')
+            ->execute([$dept, $values['name'], $type, $values['duration'], $values['mode'],
+                $values['role'], $json($values['scorecards']), $values['status'], $id, $stage['createdBy'], $stage['code']]);
+        return;
+    }
     $recordId = $id === '' ? (in_array($form['procedure'], ['sp_onboardingChecklistMaster', 'sp_onboardingTaskLibraryDept'], true) ? 0 : -1) : $id;
     if (isset($form['document'])) {
         $positions = procedureRows('sp_positionMaster', array_fill(0, 11, 0));

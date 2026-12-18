@@ -40,7 +40,19 @@ function appConfig(string $key, string $default = ''): string
 {
     static $file;
     if ($file === null) {
-        $path = getenv('RBP_ENV_FILE') ?: dirname(__DIR__, 2) . '/.env';
+        $project = dirname(__DIR__, 2);
+        $path = getenv('RBP_ENV_FILE');
+        if ($path === false || $path === '') {
+            $installation = dirname($project);
+            if (is_dir($installation . '/rbp')) {
+                $path = $installation . '/.env';
+                if (!is_file($path)) {
+                    throw new ApiError('The Payfactor database configuration file is missing.', 503);
+                }
+            } else {
+                $path = $project . '/.env';
+            }
+        }
         $file = is_file($path) ? parse_ini_file($path, false, INI_SCANNER_RAW) : [];
     }
 
@@ -127,7 +139,7 @@ function menuForRole(int $role, string $mode = 'standalone'): array
     $groups = [];
     $payfactorSetup = [
         'setuEmploymentTypes', 'setupWorkmode', 'setupLocations', 'setupCostCenters',
-        'setupDepartmentAndCostCenter', 'setupPositionAndLevels', 'setupJobTitlesAndPositionMaster',
+        'setupDepartmentAndCostCenter', 'setupJobTitlesAndPositionMaster',
     ];
     foreach ($navigation['menu_groups'] as $group) {
         $documentStaff = $role === 100004 && $group['label'] === 'Candidates';
@@ -173,6 +185,8 @@ function requireRoute(array $user, string $route): void
         'setupWorkmodeDetails' => 'setupWorkmode',
         'setupLocationDetails' => 'setupLocations',
         'setupCostCentersDetails' => 'setupCostCenters',
+        'setupBandReferenceDetails' => 'setupBandReference',
+        'setupPostingChannelDetails' => 'setupPostingChannelsList',
         'setupdepartmentAndCostCenterDetails' => 'setupDepartmentAndCostCenter',
         'setupFamiliesDetails' => 'setupPositionAndLevels',
     ];

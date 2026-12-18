@@ -24,6 +24,16 @@ if ($view === 'roles') {
 if ($view === 'references') {
     requireRoute($user, 'employeeSetup');
     $catalog = $_GET['catalog'] ?? '';
+    if ($catalog === 'all') {
+        require __DIR__ . '/workbook.php';
+        session_write_close();
+        $definitions = employeeCatalogWorkbookSheets();
+        if ($method === 'GET') {
+            downloadEmployeeWorkbook($definitions, 'employee-reference-template.xlsx');
+        }
+        $groups = readEmployeeWorkbook($input['workbook'] ?? null, $definitions);
+        respond(['added' => saveEmployeeCatalogs($groups, $user['id'], true)]);
+    }
     $spec = is_string($catalog) ? (employeeCatalogs()[$catalog] ?? null) : null;
     if ($spec === null) {
         throw new ApiError('Select a reference table.', 400);
@@ -36,18 +46,28 @@ if ($view === 'references') {
         ? readEmployeeAdminCsv(['code' => $spec['codeLimit'], 'name' => $spec['nameLimit']], $input['csv'])
         : [1 => ['code' => employeeAdminText($input, 'code', $spec['codeLimit']),
             'name' => employeeAdminText($input, 'name', $spec['nameLimit'])]];
-    respond(['added' => saveEmployeeCatalogRows($spec, $rows, $user['id'])]);
+    respond(['added' => saveEmployeeCatalogs([$catalog => $rows], $user['id'])]);
 }
 
 if ($view !== 'identity') {
     throw new ApiError('Select an employee setup page.', 400);
 }
 requireRoute($user, 'identityAccess');
+if (($_GET['workbook'] ?? '') === 'movement') {
+    require __DIR__ . '/workbook.php';
+    session_write_close();
+    $definitions = employeeMovementWorkbookSheets();
+    if ($method === 'GET') {
+        downloadEmployeeWorkbook($definitions, 'employee-identities-and-movement-template.xlsx');
+    }
+    $groups = readEmployeeWorkbook($input['workbook'] ?? null, $definitions);
+    respond(['added' => saveEmployeeMovementWorkbook($groups, $user['id'])]);
+}
 if ($method === 'GET') {
     session_write_close();
     respond(isset($_GET['identityId'])
         ? employeeIdentityDetail(employeeAdminText($_GET, 'identityId', 20))
-        : ['headers' => ['identityId', 'firstName', 'lastName', 'email'], 'rows' => employeeIdentityList()]);
+        : ['headers' => array_keys(employeeIdentityFields()), 'rows' => employeeIdentityList()]);
 }
 
 $operation = $input['operation'] ?? '';
@@ -73,7 +93,7 @@ if ($operation === 'reset-password') {
 }
 if ($operation === 'identity') {
     $rows = array_key_exists('csv', $input)
-        ? readEmployeeAdminCsv(['identityId' => 20, 'firstName' => 50, 'lastName' => 50, 'email' => 50], $input['csv'])
+        ? readEmployeeAdminCsv(employeeIdentityFields(), $input['csv'])
         : [[
             'identityId' => employeeAdminText($input, 'identityId', 20),
             'firstName' => employeeAdminText($input, 'firstName', 50),
@@ -81,6 +101,9 @@ if ($operation === 'identity') {
             'email' => employeeAdminText($input, 'email', 50),
         ]];
     respond(['added' => createEmployeeIdentities($rows, $user['id'])]);
+}
+if ($operation === 'edit-identity') {
+    respond(updateEmployeeIdentity($input));
 }
 if ($operation === 'movement') {
     respond(['lineId' => addEmployeeMovement($input)]);

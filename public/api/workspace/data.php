@@ -90,7 +90,7 @@ function workspace(string $route, array $user, array $query): array
             array_filter($offerRows(0), static fn (array $row): bool => (bool) $row['isReady']))],
         'finalselectionofferLogAndOutcome' => [$table('Offers Awaiting a Response', $offerColumns, array_filter($offerRows(10),
             static fn (array $row): bool => $row['aprvrRspnsCount'] == $row['aprvrCount'] && !$row['offPckgResponseCode']))],
-        'finalselectionofferhandOver' => [$table('Pre-Onboarding', $offerColumns, handoverOffers(10, $actor))],
+        'finalselectionofferhandOver' => [$table('Pre-Onboarding', $offerColumns, handoverOffers(10, $user))],
         'handoverDashaboard' => [
             $table('Onboarding', $offerColumns, array_filter($offerRows(13), $responded)),
             $table('Hired Applicants', $offerColumns, array_filter($offerRows(15), $responded)),
@@ -99,9 +99,13 @@ function workspace(string $route, array $user, array $query): array
             $table('Onboarding', $offerColumns + ['isStarted' => 'Started'], array_filter($offerRows(13), $responded)),
         ],
         'handoverEmployeeProfileSync' => [
-            $table('Employee Profile Sync', $offerColumns + ['isStarted' => 'Started'], pendingEmployeeProfileOffers($actor)),
+            $table('Employee Profile Sync', $offerColumns + ['isStarted' => 'Started'], pendingEmployeeProfileOffers($user)),
         ],
-        'setupJobTitlesAndPositionMaster' => [$table('Job Titles', ['title' => 'Job title', 'code' => 'Code',
+        'setupJobTitlesAndPositionMaster' => configuredRbpMode() === 'integrated'
+            ? [$table('Job Titles', ['title' => 'Job title', 'code' => 'Code', 'departmentName' => 'Department',
+                'level' => 'Level', 'costCenters' => 'Cost centers', 'empTypes' => 'Employment types',
+                'locations' => 'Locations'], integratedJobTitleRows($user))]
+            : [$table('Job Titles', ['title' => 'Job title', 'code' => 'Code',
             'departmentName' => 'Department', 'level' => 'Level', 'empTypes' => 'Employment types', 'locations' => 'Locations',
             'canEdit' => ''], jobTitleRowsWithAccess($user))],
         'setupApprovalRouting', 'setupApprovalRouting2' => [$queryTable('Approval Rules',
@@ -184,6 +188,23 @@ function documentMode(array $query): string
         throw new ApiError('Select a document type.', 422);
     }
     return $mode;
+}
+
+function integratedJobTitleRows(array $user): array
+{
+    $catalog = selectRows("SELECT positionCode AS code,
+        MIN(positionName) AS title,
+        GROUP_CONCAT(DISTINCT departmentName ORDER BY departmentName SEPARATOR ', ') AS departmentName,
+        GROUP_CONCAT(DISTINCT positionLevel ORDER BY positionLevel SEPARATOR ', ') AS level,
+        GROUP_CONCAT(DISTINCT costName ORDER BY costName SEPARATOR ', ') AS costCenters
+        FROM vw_rbp_pf_position_mapping WHERE NULLIF(TRIM(positionCode), '') IS NOT NULL
+        GROUP BY positionCode ORDER BY title, code");
+    $rows = array_column($catalog, null, 'code');
+    foreach (jobTitleRowsWithAccess($user) as $mapping) {
+        $code = $mapping['code'];
+        $rows[$code] = ($rows[$code] ?? []) + $mapping;
+    }
+    return array_values($rows);
 }
 
 function jobTitleRowsWithAccess(array $user): array

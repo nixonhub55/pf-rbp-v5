@@ -1,6 +1,6 @@
 import { SearchableSelect } from '../shared/SearchableSelect';
 import { useState } from 'react';
-import { api, errorMessage, type Row, useApi } from '../app/api';
+import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
 import { Action, Confirm, display, FormActions, Icon, Notice, Table, Tabs } from '../shared/components';
 
 type ScreeningState = {
@@ -125,11 +125,11 @@ function CandidateActions({ data, id, route, csrf, panel, onBack, onSaved }: Rev
         setError('');
         setPending(operation);
     }
-    async function save() {
+    async function save(sendApplicantEmail: boolean) {
         setBusy(true);
         setError('');
         try {
-            const result = await api<{ screening?: ScreeningState }>(endpoint, { route }, { csrf, body: { id, ...pending, decision, rationale, remarks, track, date, time,
+            const result = await api<{ screening?: ScreeningState; emailWarning?: string }>(endpoint, { route }, { csrf, body: { id, ...pending, decision, rationale, remarks, track, date, time, sendApplicantEmail,
                 ...(pending?.operation === 'profile' ? { ...profile, complete, workExp: experience, licensAndCert: credentials, skills } : {}),
                 ...(pending?.operation === 'screening-save' ? { screeningAnswers } : {}) } });
             if (pending?.operation === 'rating') {
@@ -140,9 +140,9 @@ function CandidateActions({ data, id, route, csrf, panel, onBack, onSaved }: Rev
                 setScreening(result.screening);
                 setScreeningAnswers((result.screening.questions ?? []).map(question => question.choices.length ? [] : ''));
                 setPending(undefined);
-            } else onSaved(pending?.operation === 'profile' ? 'Candidate profile saved.' : pending?.operation === 'schedule' ? 'Interview scheduled.' :
+            } else onSaved(withEmailWarning(pending?.operation === 'profile' ? 'Candidate profile saved.' : pending?.operation === 'schedule' ? 'Interview scheduled.' :
                 pending?.operation === 'reschedule' ? 'Interview rescheduled.' :
-                    pending?.operation === 'advance' ? 'Candidate moved to the next stage.' : 'Candidate decision saved.');
+                    pending?.operation === 'advance' ? 'Candidate moved to the next stage.' : 'Candidate decision saved.', result));
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {
@@ -248,6 +248,8 @@ function CandidateActions({ data, id, route, csrf, panel, onBack, onSaved }: Rev
                 </form>}
         </Tabs>}
         {pending && <Confirm title={confirmation[pending.operation]} onCancel={() => setPending(undefined)} onSave={save}
+            email={['schedule', 'reschedule', 'advance', 'decision'].includes(pending.operation)
+                ? 'Confirming will email this update to the applicant.' : undefined}
             busy={busy} error={error} />}
     </>;
 }
@@ -452,8 +454,8 @@ function Assessment({ data, id, route, csrf, onSaved }: ReviewProps & { data: Ac
     async function save() {
         setBusy(true);
         try {
-            await api(endpoint, { route }, { csrf, body: { id, operation: 'assessment', scores, ...fields, recommend: Number(recommend) } });
-            onSaved('Interview assessment saved.');
+            const result = await api<EmailResult>(endpoint, { route }, { csrf, body: { id, operation: 'assessment', scores, ...fields, recommend: Number(recommend) } });
+            onSaved(withEmailWarning('Interview assessment saved.', result));
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {

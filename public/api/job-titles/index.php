@@ -9,8 +9,11 @@ if (!defined('RBP_API_DISPATCH')) {
 }
 
 requireRoute($user, 'setupJobTitlesAndPositionMaster');
-if ($session['mode'] !== 'standalone') {
-    throw new ApiError('Job titles are managed in Payfactor in Existing Payfactor mode.', 403);
+if ($session['mode'] === 'integrated' && (
+    ($method === 'POST' && ($input['operation'] ?? null) !== 'add')
+    || ($method === 'GET' && ($_GET['code'] ?? '') !== '')
+)) {
+    throw new ApiError('Only adding a job title mapping is available in Existing Payfactor mode.', 403);
 }
 require dirname(__DIR__) . '/position-mapping-upload/data.php';
 require __DIR__ . '/data.php';
