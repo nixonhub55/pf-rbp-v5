@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../recruitment-mail.php';
+
 function candidateWorkflow(string $route, string $method, array $query, array $input, array $user): array
 {
     $actor = $user['id'];
@@ -107,7 +109,10 @@ function candidateWorkflow(string $route, string $method, array $query, array $i
     }
     if ($operation === 'advance' && $canAdvance) {
         procedureRows('sp_interviewerResultMaster', [5, $id, 0, 0, 1, $actor], true);
-        return ['saved' => true];
+        return recruitmentMailResult(['saved' => true], static fn (): array => array_merge(
+            recruitmentPendingInterviewMail($id, 'A candidate has moved to your interview stage.'),
+            recruitmentApplicantMail($input, $id, 'Your next interview stage',
+                'Your application has moved to the next interview stage. The recruitment team will be in touch with further details.')));
     }
     if ($operation === 'rating') {
         $code = $input['code'] ?? null;
@@ -131,7 +136,22 @@ function candidateWorkflow(string $route, string $method, array $query, array $i
                 throw new ApiError('Select a rationale for this decision.', 422);
             }
             procedureRows('sp_candidateMovement', [1, 0, $id, $code, $options === [] ? 0 : $rationale, 0, $remarks, 0, $actor], true);
-            return ['saved' => true];
+            $message = match (true) {
+                str_ends_with($code, '_REJECT') => 'Thank you for your interest. We will not be moving forward with your application at this time.',
+                str_ends_with($code, '_HOLD') => 'Your application is still under review. The recruitment team will be in touch when there is an update.',
+                default => 'Your application has progressed. The recruitment team will be in touch about the next steps.',
+            };
+            return recruitmentMailResult(['saved' => true], static function () use ($input, $id, $code, $interview, $message): array {
+                $internal = match ($code) {
+                    'SS_APPROVE' => recruitmentApplicationOwnersMail($id, 'Candidate awaiting interview scheduling',
+                        "Screening is complete for application $id. Open Interview Scheduling in Payfactor to schedule the interview."),
+                    'IA_APPROVE' => recruitmentApplicationOwnersMail($id, 'Offer package pending',
+                        "The interview outcome for application $id was approved. Open Offer Package Builder in Payfactor to prepare the offer."),
+                    default => [],
+                };
+                return array_merge($internal, recruitmentApplicantMail($input, $id,
+                    $interview ? 'Interview outcome update' : 'Application status update', $message));
+            });
         }
     }
     throw new ApiError('This decision is unavailable at the current stage.', 422);
@@ -385,7 +405,32 @@ function candidateInterviewSchedule(string $method, array $input, array $candida
     }
     $params = $reschedule ? [4, 0, $id, 0, $date, $time, 0, $actor] : [1, $id, $id, $track, $date, $time, 1, $actor];
     procedureRows('sp_interviewMaster', $params, true);
-    return ['saved' => true];
+    $label = array_column($times, 'txt', 'val')[$time] ?? $time;
+    $subject = $reschedule ? 'Your interview has been rescheduled' : 'Your interview has been scheduled';
+    $message = "$subject for $date at $label. Contact the recruitment team if you need additional details or cannot attend.";
+    return recruitmentMailResult(['saved' => true], static function () use ($input, $id, $date, $time, $label, $subject, $message): array {
+        $saved = selectRows('SELECT intDate, intTime FROM interviewMaster WHERE stId = ? AND status = 1 ORDER BY id DESC LIMIT 1', [$id])[0] ?? [];
+        if (substr((string) ($saved['intDate'] ?? ''), 0, 10) !== $date
+            || substr((string) ($saved['intTime'] ?? ''), 0, 5) !== substr($time, 0, 5)) {
+            throw new RuntimeException('Scheduled interview did not match the persisted date and time.');
+        }
+        return array_merge(recruitmentPendingInterviewMail($id, "An interview is scheduled for $date at $label."),
+            recruitmentApplicantMail($input, $id, $subject, $message));
+    });
+}
+
+function recruitmentPendingInterviewMail(string $id, string $message): array
+{
+    $interview = selectRows('SELECT id FROM interviewMaster WHERE stId = ? AND status = 1 ORDER BY id DESC LIMIT 1', [$id])[0] ?? null;
+    if ($interview === null) {
+        return [];
+    }
+    $rows = selectRows('SELECT identityId, lineId FROM vw_rbp_interviewMaster
+        WHERE id = ? AND COALESCE(hasResult, 0) = 0 ORDER BY lineId', [$interview['id']]);
+    $first = $rows[0]['lineId'] ?? null;
+    $assigned = array_filter($rows, static fn (array $row): bool => $row['lineId'] === $first);
+    return recruitmentStaffMail(array_column($assigned, 'identityId'), 'Interview awaiting your response',
+        "$message Open My Interviews in Payfactor to review application $id.");
 }
 
 function candidateAssessment(string $method, array $query, array $input, array $user): array
@@ -445,5 +490,7 @@ function candidateAssessment(string $method, array $query, array $input, array $
     $result = [['note' => $note, 'feedback' => ['strength' => $strength, 'forImprove' => $improve],
         'scoreCard' => $scoreRows, 'foreHire' => $recommend]];
     procedureRows('sp_interviewerResultMaster', [1, $id, $detail['id'], json_encode($result, JSON_THROW_ON_ERROR), 1, $actor], true);
-    return ['saved' => true];
+    return recruitmentMailResult(['saved' => true], static fn (): array =>
+        recruitmentStaffMail([$detail['recruiter'] ?? '', $detail['hiringManager'] ?? ''], 'Interview response recorded',
+            "An interviewer submitted an assessment for application $id. Open Payfactor to review its current status."));
 }

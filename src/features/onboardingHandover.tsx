@@ -1,10 +1,13 @@
 import { useState } from 'react';
-import { api, errorMessage, type Row, useApi } from '../app/api';
+import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, SummaryCards, Table, Tabs } from '../shared/components';
+import { DocumentEditor } from '../shared/DocumentEditor';
+import { TemplateGallery, type DocumentFormat } from '../shared/TemplateGallery';
 
 type Task = { name: string; owner: string; dueDays: string; status: string | number; isReq: string | number };
 type Group = { code: string; name: string; items: Task[] };
-type Detail = { candidate: Row; name: string; groups: Group[]; editable: boolean; readyBlockedReason: string | null };
+type Detail = { candidate: Row; name: string; groups: Group[]; editable: boolean;
+    canCompleteHrTasks: boolean; readyBlockedReason: string | null };
 type Operation = { operation: 'ready' } | { operation: 'status'; code: string; name: string; status: number };
 const endpoint = 'onboarding-handover';
 const statusLabels = ['Pending', 'Ongoing', 'Done'];
@@ -47,15 +50,20 @@ function Checklist({ id, route, csrf, onBack, onReady }: {
     const [operation, setOperation] = useState<Operation>();
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState('');
+    const [showWelcomePackage, setShowWelcomePackage] = useState(false);
     const group = data?.groups[tab];
     const label = data?.editable ? 'Mark ready for onboarding' : 'Mark ready for Day 1';
-    async function save() {
+    function updateStatus(code: string, name: string, status: number) {
+        setFailure('');
+        setOperation({ operation: 'status', code, name, status });
+    }
+    async function save(sendApplicantEmail: boolean) {
         setBusy(true);
         try {
-            await api(endpoint, { route }, { csrf, body: { id, ...operation } });
+            const result = await api<EmailResult>(endpoint, { route }, { csrf, body: { id, ...operation, sendApplicantEmail } });
             if (operation?.operation === 'ready') {
                 window.dispatchEvent(new Event('rbp-requisition-changed'));
-                onReady(data?.editable ? 'Candidate handed over to onboarding.' : 'Candidate marked ready for Day 1.');
+                onReady(withEmailWarning(data?.editable ? 'Candidate handed over to onboarding.' : 'Candidate marked ready for Day 1.', result));
             } else {
                 setOperation(undefined);
                 setRevision(current => current + 1);
@@ -66,6 +74,7 @@ function Checklist({ id, route, csrf, onBack, onReady }: {
             setBusy(false);
         }
     }
+    if (showWelcomePackage) return <WelcomePackage id={id} route={route} onBack={() => setShowWelcomePackage(false)} />;
     return <>
         <div className="mb-4! flex items-center justify-between gap-3">
             <div><h2 className="font-semibold text-pfcolor">{data ? display(data.candidate.fullname) : 'Handover checklist'}</h2>
@@ -78,23 +87,109 @@ function Checklist({ id, route, csrf, onBack, onReady }: {
                 <Tabs labels={data.groups.map(item => item.name)} selected={tab} onSelect={setTab}>
                     <Table key={group.code} columns={{ name: 'Task', dueDays: 'Due date', owner: 'Owner', state: 'Status' }}
                         rows={group.items.map(item => ({ ...item, state: Number(item.isReq) ? statusLabels[Number(item.status)] ?? 'Pending' : 'Optional' }))}
-                        rowAction={data.editable ? row => Number(row.isReq) === 1 && row.owner === 'Owner' ?
-                            <select className="rbp-field px-2! py-1!" aria-label={`Status for ${row.name}`} value={Number(row.status)}
-                                onChange={event => {
-                                    setFailure('');
-                                    setOperation({ operation: 'status', code: String(group.code), name: String(row.name), status: Number(event.target.value) });
-                                }}>
-                                {statusLabels.map((name, index) => <option value={index} key={name}>{name}</option>)}
-                            </select> : null : undefined} />
+                        rowAction={data.editable ? row => {
+                            if (Number(row.isReq) !== 1) return null;
+                            const change = (status: number) => updateStatus(String(group.code), String(row.name), status);
+                            if (row.owner === 'Owner') {
+                                return <select className="rbp-field px-2! py-1!" aria-label={`Status for ${row.name}`} value={Number(row.status)}
+                                    onChange={event => change(Number(event.target.value))}>
+                                    {statusLabels.map((name, index) => <option value={index} key={name}>{name}</option>)}
+                                </select>;
+                            }
+                            if (row.owner === 'HR' && data.canCompleteHrTasks && Number(row.status) !== 2) {
+                                return <Action action="save" label="Mark done" onClick={() => change(2)} />;
+                            }
+                            return null;
+                        } : undefined} />
                 </Tabs>
-                <FormActions>{data.readyBlockedReason ? (
+            </>}
+        {data && (group || route === 'handoverDashaboard') && <FormActions>
+            {route === 'handoverDashaboard' && <Action action="add" label="Generate welcome package"
+                onClick={() => setShowWelcomePackage(true)} />}
+            {group && (data.readyBlockedReason ? (
                     <span className="inline-flex cursor-not-allowed [&_button]:pointer-events-none"
                         title={data.readyBlockedReason} tabIndex={0} aria-label={data.readyBlockedReason}>
                         <Action action="save" label={label} disabled />
                     </span>
-                ) : <Action action="save" label={label} onClick={() => { setFailure(''); setOperation({ operation: 'ready' }); }} />}</FormActions>
-            </>}
+            ) : <Action action="save" label={label} onClick={() => { setFailure(''); setOperation({ operation: 'ready' }); }} />)}
+        </FormActions>}
         {operation && <Confirm title={operation.operation === 'ready' ? `${label}?` : 'Save checklist status?'}
+            email={operation.operation === 'ready' ? 'Confirming will email this onboarding update to the applicant.' : undefined}
             onCancel={() => setOperation(undefined)} onSave={save} busy={busy} error={failure} />}
     </>;
+}
+
+function WelcomePackage({ id, route, onBack }: { id: string; route: string; onBack: () => void }) {
+    const { data, error } = useApi<{ templates: DocumentFormat[] }>(endpoint, { route, id, view: 'welcome-package' });
+    const [drafts, setDrafts] = useState<DocumentFormat[]>([]);
+    const [reviewing, setReviewing] = useState(false);
+    const [downloading, setDownloading] = useState(false);
+    const [downloadError, setDownloadError] = useState('');
+    async function download() {
+        if (!drafts.length) return;
+        setDownloadError('');
+        setDownloading(true);
+        try {
+            const { jsPDF } = await import('jspdf');
+            const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+            pdf.setProperties({ title: 'Welcome package' });
+            const source = new DOMParser().parseFromString(drafts.map(draft =>
+                `<section style="margin-bottom:24px">${draft.html}</section>`).join(''), 'text/html');
+            for (const heading of source.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')) {
+                heading.style.fontSize ||= heading.tagName === 'H1' ? '28px' : heading.tagName === 'H2' ? '22px' : '18px';
+                heading.style.fontWeight ||= 'bold';
+                heading.style.marginBottom ||= '10px';
+            }
+            for (const block of source.querySelectorAll<HTMLElement>('p, ul, ol')) {
+                block.style.marginBottom ||= '12px';
+                if (block.matches('ul, ol')) block.style.paddingLeft ||= '24px';
+            }
+            // Standard PDF fonts cannot reliably render the browser's unordered-list marker.
+            for (const item of source.querySelectorAll('ul > li')) {
+                if (item instanceof HTMLLIElement) {
+                    item.style.listStyleType = 'none';
+                    item.prepend('- ');
+                }
+            }
+            await pdf.html(`<div style="background:#fff;color:#17243a;font:16px/1.5 Arial,sans-serif;overflow-wrap:anywhere">${source.body.innerHTML}</div>`, {
+                margin: [15, 15, 15, 15], width: 180, windowWidth: 680, autoPaging: 'text',
+            });
+            pdf.save('welcome-package.pdf');
+        } catch (failure) {
+            setDownloadError(errorMessage(failure));
+        } finally {
+            setDownloading(false);
+        }
+    }
+    return <section className="grid gap-4">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-semibold text-pfcolor">{reviewing ? 'Review welcome package' : 'Choose welcome package templates'}</h2>
+            <Action action="back" label="Back to checklist" onClick={onBack} />
+        </header>
+        {error ? <Notice error>{error}</Notice> : !data ? <Notice>Loading welcome package templates…</Notice>
+            : !data.templates.length ? <Notice>No active Welcome Pack templates are available for this department.</Notice>
+            : reviewing ? <>
+                {drafts.map(draft => <section key={draft.id} className="grid gap-2">
+                    <h3 className="font-semibold">{draft.name}</h3>
+                    <DocumentEditor label={`Edit ${draft.name}`} initialHtml={draft.html}
+                        onChange={html => setDrafts(current => current.map(item => item.id === draft.id ? { ...item, html } : item))} />
+                </section>)}
+                <FormActions>
+                    <Action action="back" label="Change templates" disabled={downloading} onClick={() => {
+                        setDownloadError('');
+                        setReviewing(false);
+                    }} />
+                    <Action action="save" label={downloading ? 'Generating PDF…' : 'Download PDF'}
+                        disabled={downloading} onClick={download} />
+                </FormActions>
+                {downloadError && <Notice error>{downloadError}</Notice>}
+            </> : <>
+                <TemplateGallery formats={data.templates} selected={drafts.map(draft => draft.id)} onSelect={format =>
+                    setDrafts(current => current.some(item => item.id === format.id)
+                        ? current.filter(item => item.id !== format.id) : [...current, format])} />
+                <FormActions>
+                    <Action action="view" label="Review selected templates" disabled={!drafts.length} onClick={() => setReviewing(true)} />
+                </FormActions>
+            </>}
+    </section>;
 }

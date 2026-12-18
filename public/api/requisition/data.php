@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../recruitment-mail.php';
+
 function requisitionValue(array $input, string $key, int $max = 80): string
 {
     $value = $input[$key] ?? '';
@@ -120,11 +122,30 @@ function requisitionCatalogs(): array
         'specialists' => requisitionOptions(selectRows("SELECT DISTINCT r.code,
             CONCAT_WS(' ', i.firstName, NULLIF(i.middleName, ''), i.lastName) AS fullName
             FROM rbpUserRoles r JOIN identity i ON i.code = r.code
-            WHERE r.roleId = '100004' AND r.status = 1 ORDER BY fullName"), 'code', 'fullName'),
+            WHERE r.roleId = '100001' AND r.status = 1 ORDER BY fullName, r.code"), 'code', 'fullName'),
         'justifications' => array_map(static fn (array $row): array => [
             'value' => (string) $row['id'], 'label' => $row['category'], 'prompt' => $row['reqpromts'],
         ], procedureRows('sp_justificationMaster', array_fill(0, 11, 0))),
     ];
+}
+
+function requisitionSpecialManagers(string $actor): array
+{
+    return requisitionOptions(selectRows("SELECT DISTINCT r.code,
+        CONCAT_WS(' ', i.firstName, NULLIF(i.middleName, ''), i.lastName) AS fullName
+        FROM rbpUserRoles r JOIN identity i ON i.code = r.code
+        WHERE r.roleId = '100002' AND r.status = 1 AND COALESCE(i.identityId, '') <> ?
+        ORDER BY fullName, r.code", [$actor]), 'code', 'fullName');
+}
+
+function appendRequisitionSpecialApprover(array $approvers, mixed $code, array $managers): array
+{
+    $routeCodes = array_map('strval', array_column($approvers, 'identityCode'));
+    if (!is_string($code) || !in_array($code, array_column($managers, 'value'), true) || in_array($code, $routeCodes, true)) {
+        throw new ApiError('Select an active manager who is not already on the approval route.', 422);
+    }
+    $approvers[] = ['orderNo' => (int) max(array_column($approvers, 'orderNo')) + 1, 'identityCode' => $code];
+    return $approvers;
 }
 
 function requisitionApproval(array $input, array $positionOptions, bool $submitting = false): array
@@ -202,13 +223,6 @@ function requisitionApproval(array $input, array $positionOptions, bool $submitt
     ];
 }
 
-function requisitionPositionForUser(string $position, array $user, string $mode): array
-{
-    $options = requisitionPositionOptions($position, $mode);
-    requireEditDepartment($user, $options['family']);
-    return $options;
-}
-
 function requisitionForm(array $query, array $user, string $mode): ?array
 {
     return match ($query['view'] ?? '') {
@@ -217,11 +231,11 @@ function requisitionForm(array $query, array $user, string $mode): ?array
         'request' => ownedRequisitionDetails(requisitionValue($query, 'id'), $user['id'], $mode),
         'candidates' => requisitionCandidateDetails(requisitionValue($query, 'id'), $user['id']),
         'decision' => requisitionDecisionDetails(requisitionValue($query, 'id'), $user),
-        'position' => array_diff_key(requisitionPositionForUser(requisitionValue($query, 'position'), $user, $mode), ['assignments' => true]),
+        'position' => array_diff_key(requisitionPositionOptions(requisitionValue($query, 'position'), $mode), ['assignments' => true]),
         'approval' => empty($query['employment']) || empty($query['location']) ? null
-            : requisitionApproval($query, requisitionPositionForUser(requisitionValue($query, 'position'), $user, $mode)),
-        '' => ['positions' => requisitionOptions(array_values(array_filter(requisitionPositions($mode, true),
-            static fn (array $row): bool => canEditDepartment($user, $row['familyCode'] ?? null))), 'code', 'title')] + requisitionCatalogs(),
+            : requisitionApproval($query, requisitionPositionOptions(requisitionValue($query, 'position'), $mode)),
+        '' => ['positions' => requisitionOptions(requisitionPositions($mode), 'code', 'title'),
+            'specialManagers' => requisitionSpecialManagers($user['id'])] + requisitionCatalogs(),
         default => throw new ApiError('Page not found.', 404),
     };
 }
@@ -230,7 +244,7 @@ function submitRecruitmentRequisition(array $input, array $user, string $mode): 
 {
     $actor = $user['id'];
     $position = requisitionValue($input, 'position');
-    $positionOptions = requisitionPositionForUser($position, $user, $mode);
+    $positionOptions = requisitionPositionOptions($position, $mode);
     $approval = requisitionApproval($input, $positionOptions, true);
     if ($approval['approvers'] === []) {
         throw new ApiError('Select an approval route with assigned approvers.', 422);
@@ -261,6 +275,13 @@ function submitRecruitmentRequisition(array $input, array $user, string $mode): 
     }
     $approvers = array_map(static fn (array $row): array =>
         array_intersect_key($row, ['orderNo' => true, 'identityCode' => true]), $approval['approvers']);
+    foreach (['mid', 'max'] as $limit) {
+        if (isset($approval['band'][$limit]) && (float) $input['salary'] > (float) $approval['band'][$limit]) {
+            $approvers = appendRequisitionSpecialApprover($approvers, $input['specialApprover'] ?? null,
+                requisitionSpecialManagers($actor));
+            break;
+        }
+    }
     $params = [1, $position, $input['employment'], $input['location'], $input['workMode'],
         $input['manager'], $input['specialist'], $input['salary'], json_encode(array_values(array_unique($recruiters)), JSON_THROW_ON_ERROR),
         $count, $input['justification'], $expectation, $input['route'], json_encode($approvers, JSON_THROW_ON_ERROR), 0, $actor];
@@ -269,7 +290,9 @@ function submitRecruitmentRequisition(array $input, array $user, string $mode): 
     } else {
         procedureRows('sp_jobRequestMaster', $params, true);
     }
-    return ['saved' => true];
+    return recruitmentMailResult(['saved' => true], static fn (): array =>
+        recruitmentStaffMail(array_column($approvers, 'identityCode'), 'Position requisition approval requested',
+            "A position requisition ($position) was submitted for approval. Open Position Requisition in Payfactor to review it when your decision is due.", true));
 }
 
 function savePayfactorRequisition(array $params, array $assignments): void
@@ -375,7 +398,7 @@ function recordRequisitionDecision(array $input, array $user): array
     if (!in_array($response, [1, 2], true) || !is_string($comment) || strlen($comment) > 4000) {
         throw new ApiError('Review the approval decision and comment.', 422);
     }
-    return withRequisitionStateLock($id, true, static function (array $rows) use ($id, $response, $comment, $actor, $user): array {
+    $saved = withRequisitionStateLock($id, true, static function (array $rows) use ($id, $response, $comment, $actor, $user): array {
         $current = array_column($rows, null, 'id')[$id] ?? null;
         if ($current === null || (int) $current['status'] !== 0 || !requisitionDecisionDetails($id, $user)['canRespond']) {
             throw new ApiError('This requisition is no longer awaiting your decision.', 409);
@@ -383,8 +406,13 @@ function recordRequisitionDecision(array $input, array $user): array
         procedureRows('sp_rbp_approvel_response', [0, json_encode([[
             'id' => $id, 'responseId' => $response, 'userMsg' => $comment, 'userId' => $actor,
         ]], JSON_THROW_ON_ERROR)], true);
-        return ['saved' => true];
+        return ['recipients' => array_column($rows, 'createdBy'), 'requester' => $current['hrCode'] ?? ''];
     });
+    $decision = $response === 1 ? 'approved' : 'rejected';
+    $message = "An approver $decision position requisition $id. Open Position Requisition in Payfactor to view its current status.";
+    return recruitmentMailResult(['saved' => true], static fn (): array => array_merge(
+        recruitmentStaffMail($saved['recipients'], 'Position requisition approval response', $message),
+        recruitmentStaffMail([$saved['requester']], 'Position requisition approval response', $message, true)));
 }
 
 function requisitionDecisionDetails(string $id, array $user): array
@@ -466,10 +494,11 @@ function ownedRequisitionDetails(string $requestKey, string $actor, string $mode
                 $details += $mapping[0];
             }
         }
-        $recruiters = selectRows("SELECT DISTINCT COALESCE(NULLIF(CONCAT_WS(' ', i.firstName,
-            NULLIF(i.middleName, ''), i.lastName), ''), r.hrCode) AS name
-            FROM jobRequestMaster r LEFT JOIN identity i ON i.code = r.hrCode
-            WHERE r.system_date = ? AND NULLIF(r.hrCode, '') IS NOT NULL ORDER BY name", [$requestKey]);
+        // The save procedure stores each assigned recruiter's identity ID in createdBy and the submitter's code in hrCode.
+        $recruiters = selectRows("SELECT DISTINCT r.createdBy, COALESCE(NULLIF(CONCAT_WS(' ', i.firstName,
+            NULLIF(i.middleName, ''), i.lastName), ''), r.createdBy) AS name
+            FROM jobRequestMaster r LEFT JOIN identity i ON i.identityId = r.createdBy
+            WHERE r.system_date = ? AND NULLIF(r.createdBy, '') IS NOT NULL ORDER BY name, r.createdBy", [$requestKey]);
         if ($recruiters !== []) {
             $details['owners'] = implode(', ', array_column($recruiters, 'name'));
         }

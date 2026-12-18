@@ -6,8 +6,9 @@ import { Action, Confirm, display, EditAvailability, FormActions, Icon, Notice, 
 import { PositionMappingUpload } from './positionMappingUpload';
 
 type Field = {
-    key: string; label: string; kind?: 'text' | 'textarea' | 'check' | 'levels';
+    key: string; label: string; kind?: 'text' | 'textarea' | 'check' | 'levels' | 'amount' | 'days';
     max?: number; required?: boolean; initial?: string;
+    readOnlyOnEdit?: boolean;
     lookup?: [string, string]; choices?: Record<string, string>;
 };
 type Page = {
@@ -52,12 +53,42 @@ export const settingsPages: Record<string, Page> = {
         label: 'Cost Centers', detail: 'setupCostCentersDetails', summary: 'Manage cost center assignments.',
         columns: { code: 'Code', costName: 'Cost center', departmentName: 'Department', location: 'Location',
             status: 'Status', isDefault: 'Default' },
-        integrated: { code: 'Code', costName: 'Cost center', departmentName: 'Department' },
         fields: [
             { key: 'deptCode', label: 'Department', lookup: ['departmentCode', 'departmentName'], required: true },
             { key: 'code', label: 'Cost center', lookup: ['costCode', 'costName'], required: true },
             { key: 'locationCode', label: 'Location', lookup: ['code', 'location'], required: true },
             { key: 'isDefault', label: 'Default cost center', kind: 'check', initial: '0' },
+        ],
+    },
+    setupBandReference: {
+        label: 'Band Reference', detail: 'setupBandReferenceDetails', summary: 'Manage salary band ranges.',
+        columns: { code: 'Code', name: 'Band', min: 'Minimum', mid: 'Midpoint', max: 'Maximum', status: 'Status' },
+        fields: [
+            { key: 'code', label: 'Code', max: 10, required: true, readOnlyOnEdit: true },
+            { key: 'name', label: 'Band name', max: 20, required: true },
+            { key: 'min', label: 'Minimum', kind: 'amount', required: true },
+            { key: 'mid', label: 'Midpoint', kind: 'amount', required: true },
+            { key: 'max', label: 'Maximum', kind: 'amount', required: true },
+            status,
+        ],
+    },
+    setupPostingChannelsList: {
+        label: 'Posting Channels (External)', detail: 'setupPostingChannelDetails',
+        summary: 'Manage external posting channels.',
+        columns: { code: 'Code', chanel: 'Channel', postType: 'Posting type', defaultExpiry: 'Expiry (days)',
+            applyMethod: 'Application method', status: 'Status' },
+        fields: [
+            { key: 'code', label: 'Code', max: 30, required: true, readOnlyOnEdit: true },
+            { key: 'chanel', label: 'Channel name', max: 60, required: true },
+            { key: 'defaultExpiry', label: 'Default expiry (days)', kind: 'days', initial: '30', required: true },
+            { key: 'postType', label: 'Posting type', initial: 'Manual',
+                choices: { Internal: 'Internal', Linked: 'Linked', Manual: 'Manual' } },
+            { key: 'applyMethod', label: 'Application method', initial: 'External',
+                choices: { Internal: 'Internal', External: 'External' } },
+            ...['PDF', 'Snippet', 'UTM'].map(kit => ({
+                key: kit, label: `Require ${kit} posting proof`, kind: 'check' as const, initial: '0',
+            })),
+            status,
         ],
     },
     setupDepartmentAndCostCenter: {
@@ -100,7 +131,7 @@ export function SettingsPage({ route, session }: { route: string; session: Sessi
         const canOpen = data?.editable || !page.fields;
         const summary = integrated && page.integrated ? 'Mapped from Payfactor.' : page.summary;
         return <>
-            {!integrated && route === 'setupPositionAndLevels' && <PositionMappingUpload mapping="tracks" csrf={session.csrf}
+            {!integrated && route === 'setupPositionAndLevels' && session.user?.role === 999999 && <PositionMappingUpload mapping="tracks" csrf={session.csrf}
                 onImported={() => setRevision(value => value + 1)} />}
             {data ? <RecordCards rows={data.rows} summary={summary} columns={integrated && page.integrated ? page.integrated : page.columns}
             action={data.editable && !page.noAdd && <Action action="add" onClick={() => open('-1')} />}
@@ -126,6 +157,7 @@ export function SettingsPage({ route, session }: { route: string; session: Sessi
 function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
     page: Page; route: string; id: string; csrf: string; mode: Mode; record: Row; options: Record<string, Row[]>; back: () => void;
 }) {
+    const addingCostCenter = route === 'setupCostCentersDetails' && id === '-1';
     const fields = page.fields!.map(field =>
         field.key === 'code' && route === 'setupLocationDetails' && mode === 'integrated'
             ? { ...field, lookup: ['locationCode', 'locationName'] as [string, string] }
@@ -146,6 +178,7 @@ function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
             return [];
         }
     });
+    const [locations, setLocations] = useState<string[]>([]);
     const [search, setSearch] = useState('');
     const [confirm, setConfirm] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -162,7 +195,9 @@ function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
         setBusy(true);
         setError('');
         try {
-            await api('settings', { route }, { csrf, body: { ...values, id, levels, mode } });
+            await api('settings', { route }, {
+                csrf, body: { ...values, id, levels, mode, ...(addingCostCenter ? { locationCodes: locations } : {}) },
+            });
             back();
         } catch (failure) {
             setError(errorMessage(failure));
@@ -172,6 +207,7 @@ function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
     }
     function submit(event: FormEvent) {
         event.preventDefault();
+        if (addingCostCenter && locations.length === 0) return;
         setError('');
         setConfirm(true);
     }
@@ -179,6 +215,27 @@ function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
         {record.positionName && <p className="text-sm text-slate-600">{record.positionName}</p>}
         {fields.map(field => {
             const value = values[field.key];
+            if (addingCostCenter && field.key === 'locationCode') {
+                const choices = new Map((options.locationCode ?? []).map(row => [String(row.code), display(row.location)]));
+                const filtered = [...choices].filter(([code, name]) =>
+                    `${name} ${code}`.toLowerCase().includes(search.trim().toLowerCase()));
+                return <fieldset key={field.key} className="my-4! space-y-3! rounded-lg border border-slate-200 p-4!">
+                    <legend className="px-1! font-semibold text-slate-700">Locations</legend>
+                    <p className="text-sm text-slate-600">Select one or more locations.</p>
+                    <input className={fieldClass} aria-label="Search locations" type="search" placeholder="Search locations" value={search}
+                        onChange={event => setSearch(event.target.value)} />
+                    <div className="grid max-h-48 gap-2 overflow-y-auto">
+                        {filtered.map(([code, name]) => <label key={code} className="flex items-center gap-2 text-sm">
+                            <input type="checkbox" className="accent-pfcolor!" checked={locations.includes(code)}
+                                onChange={event => setLocations(current => event.target.checked
+                                    ? [...current, code] : current.filter(location => location !== code))} />
+                            {name} ({code})
+                        </label>)}
+                        {filtered.length === 0 && <p className="text-sm text-slate-600">No locations found.</p>}
+                    </div>
+                    <p className="text-sm text-slate-600">{locations.length} selected</p>
+                </fieldset>;
+            }
             if (field.kind === 'levels') {
                 return <fieldset key={field.key} className="my-4! space-y-3! rounded-lg border border-slate-200 p-4!">
                     <legend className="px-1! font-semibold text-slate-700">{field.label}</legend>
@@ -212,10 +269,16 @@ function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
                 </SearchableSelect> : field.kind === 'textarea' ? <textarea className={fieldClass} value={value} maxLength={field.max}
                     rows={3} onChange={event => onValue(field.key, event.target.value)} /> :
                     <input className={fieldClass} value={value} required={field.required} maxLength={field.max}
+                        readOnly={field.readOnlyOnEdit && id !== '-1'}
+                        type={field.kind === 'amount' || field.kind === 'days' ? 'number' : 'text'}
+                        min={field.kind === 'days' ? 1 : field.kind === 'amount' ? 0 : undefined}
+                        max={field.kind === 'days' ? 2147483647 : undefined}
+                        step={field.kind === 'amount' ? '0.01' : undefined}
                         onChange={event => onValue(field.key, event.target.value)} />}
             </label>;
         })}
-        <FormActions><Action action="cancel" onClick={back} /><Action action="save" submit /></FormActions>
+        <FormActions><Action action="cancel" onClick={back} />
+            <Action action="save" submit disabled={addingCostCenter && locations.length === 0} /></FormActions>
         {confirm && <Confirm title="Save these changes?" onCancel={() => setConfirm(false)} onSave={save} busy={busy} error={error} />}
     </form>;
 }

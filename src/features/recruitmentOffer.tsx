@@ -3,7 +3,7 @@ import { DocumentEditor } from '../shared/DocumentEditor';
 import { DocumentPreview, TemplateGallery, type DocumentFormat } from '../shared/TemplateGallery';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api, errorMessage, type Row, useApi } from '../app/api';
+import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
 import { Action, Confirm, display, FormActions, Icon, Notice, Table, Tabs } from '../shared/components';
 
 type CounterDraft = { templateId: string; remarks: string; documentHtml: string };
@@ -95,7 +95,7 @@ function OfferForm({ data, csrf, id, route, onSaved }: DetailProps & { data: Off
     const [error, setError] = useState('');
     const set = (key: keyof typeof fields, value: string) => setFields(current => ({ ...current, [key]: value }));
     const confirm = (title: string, response?: number, outcome?: OutcomeDraft) => { setError(''); setPending({ title, response, outcome }); };
-    async function save() {
+    async function save(sendApplicantEmail: boolean) {
         if (!pending || busy) return;
         setBusy(true);
         setError('');
@@ -111,9 +111,9 @@ function OfferForm({ data, csrf, id, route, onSaved }: DetailProps & { data: Off
                 reader.onerror = () => reject(new Error('The attachment could not be read.'));
                 reader.readAsDataURL(file);
             }) : '';
-            const result = await api<{ readyForOutcome?: boolean }>(endpoint, { route }, { csrf, body: pending.counterAction
+            const result = await api<EmailResult & { readyForOutcome?: boolean }>(endpoint, { route }, { csrf, body: pending.counterAction
                 ? { id, ...pending.counterAction }
-                : { id, ...fields, benefits, response: pending.response, terms: pending.response === 1 && !!pending.outcome, file: attachment,
+                : { id, ...fields, benefits, response: pending.response, terms: pending.response === 1 && !!pending.outcome, file: attachment, sendApplicantEmail,
                     remarks: pending.outcome?.remarks ?? fields.remarks, ...pending.counter } });
             window.dispatchEvent(new Event('rbp-requisition-changed'));
             if (pending.counterAction?.operation === 'decline-counteroffers') {
@@ -122,13 +122,17 @@ function OfferForm({ data, csrf, id, route, onSaved }: DetailProps & { data: Off
                     ? 'Pending counteroffers declined. Use Record acceptance once the candidate accepts the offer.'
                     : 'Pending counteroffers declined.', true);
             } else if (pending.outcome && pending.response === 1) {
-                navigate('/finalselectionofferhandOver');
+                if (result.emailWarning) {
+                    onSaved(withEmailWarning('Candidate acceptance recorded. The candidate is available in Handover.', result));
+                } else {
+                    navigate('/finalselectionofferhandOver');
+                }
             } else {
-                onSaved(pending.counterAction ? 'Offer returned for revision.' : pending.counter ? 'Counteroffer sent.'
+                onSaved(withEmailWarning(pending.counterAction ? 'Offer returned for revision.' : pending.counter ? 'Counteroffer sent.'
                     : build ? 'Offer submitted for approval.'
                     : result.readyForOutcome ? 'Final approval saved. The offer creator can record candidate acceptance in Log & Outcome.'
                     : approval ? 'Offer decision saved.'
-                    : 'Candidate decline recorded.');
+                    : 'Candidate decline recorded.', result));
             }
         } catch (failure) {
             setError(errorMessage(failure));
@@ -197,7 +201,8 @@ function OfferForm({ data, csrf, id, route, onSaved }: DetailProps & { data: Off
                     ? 'Decline all pending counteroffers?'
                     : 'Return this offer for revision?', counterAction });
             }} />}
-        {pending && <Confirm title={pending.title} onCancel={() => setPending(undefined)} onSave={save} busy={busy} error={error} />}
+        {pending && <Confirm title={pending.title} onCancel={() => setPending(undefined)} onSave={save} busy={busy} error={error}
+            email={pending.outcome ? 'Confirming will email the recorded offer response to the applicant.' : undefined} />}
     </>;
 }
 

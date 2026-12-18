@@ -25,20 +25,22 @@ export function JobTitlesWorkspace({ session }: { session: Session }) {
         setNotice('');
         setSelected(code);
     }
-    if (standalone && selected !== undefined) return <JobTitleDetail key={selected} code={selected} csrf={session.csrf}
-        onBack={() => setSelected(undefined)} onSaved={message => {
-            setSelected(undefined);
-            setNotice(message);
-            setRevision(value => value + 1);
-        }} />;
+    function saved(message: string) {
+        setSelected(undefined);
+        setNotice(message);
+        setRevision(value => value + 1);
+    }
+    if (selected !== undefined) return <JobTitleDetail key={selected} code={selected} csrf={session.csrf}
+        onBack={() => setSelected(undefined)} onSaved={saved} />;
     return <>
         {notice && <Notice>{notice}</Notice>}
-        {standalone && <PositionMappingUpload mapping="titles" csrf={session.csrf} onImported={() => setRevision(value => value + 1)} />}
+        {standalone && session.user?.role === 999999 &&
+            <PositionMappingUpload mapping="titles" csrf={session.csrf} onImported={() => setRevision(value => value + 1)} />}
         {error ? <Notice error>{error}</Notice> : table ? <section aria-label="Job title cards" className="grid gap-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <input type="search" aria-label="Search job titles" placeholder="Search job titles…"
                     className="rbp-field px-3! py-2!" value={search} onChange={event => setSearch(event.target.value)} />
-                {standalone && <Action action="add" label="Add job title" onClick={() => open('')} />}
+                <Action action="add" label="Add job title" onClick={() => open('')} />
             </div>
             <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 {table.rows.filter(row => Object.keys(table.columns).some(key =>
@@ -59,6 +61,7 @@ export function JobTitlesWorkspace({ session }: { session: Session }) {
 }
 
 type DetailProps = { code: string; csrf: string; onBack: () => void; onSaved: (message: string) => void };
+
 function JobTitleDetail(props: DetailProps) {
     const { data, error } = useApi<{ references: References; mappings: Mapping[] }>(endpoint, { code: props.code });
     const [index, setIndex] = useState(0);

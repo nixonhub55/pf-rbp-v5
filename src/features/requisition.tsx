@@ -1,12 +1,14 @@
 import { SearchableSelect } from '../shared/SearchableSelect';
 import { useEffect, useState } from 'react';
-import { api, errorMessage, type Columns, type Mode, type Row, useApi } from '../app/api';
+import { api, errorMessage, type Columns, type EmailResult, type Mode, type Row, useApi, withEmailWarning } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, Table, Tabs } from '../shared/components';
 
 type Option = { value: string; label: string; prompt?: string };
-type Catalog = { positions: Option[]; workModes: Option[]; recruiters: Option[]; specialists: Option[]; justifications: Option[] };
+type Catalog = { positions: Option[]; workModes: Option[]; recruiters: Option[]; specialists: Option[];
+    justifications: Option[]; specialManagers: Option[] };
 type Mapping = { department: string; employment: Option[]; locations: (Option & { level?: string })[]; managers: Option[] };
-type Approval = { routes: Option[]; warning: string; center: string; band: Row | null; approvers: { orderNo: string; name: string }[] };
+type Approval = { routes: Option[]; warning: string; center: string; band: Row | null;
+    approvers: { orderNo: string; identityCode: string | number; name: string }[] };
 
 const endpoint = 'requisition';
 const fieldClass = 'rbp-field w-full px-3! py-2!';
@@ -23,7 +25,7 @@ function Dropdown({ label, options, value, onChange }: {
     </label>;
 }
 
-function RequisitionForm({ csrf, mode, onClose, onSaved }: { csrf: string; mode: Mode; onClose: () => void; onSaved: () => void }) {
+function RequisitionForm({ csrf, mode, onClose, onSaved }: { csrf: string; mode: Mode; onClose: () => void; onSaved: (message: string) => void }) {
     const { data: catalog, error } = useApi<Catalog>(endpoint, {});
     const [position, setPosition] = useState('');
     const [selection, setSelection] = useState<{ key: string; mapping?: Mapping; error?: string }>();
@@ -48,8 +50,8 @@ function RequisitionForm({ csrf, mode, onClose, onSaved }: { csrf: string; mode:
         {catalog.positions.length
             ? <Dropdown label="Position" options={catalog.positions} value={position} onChange={code => { setSelection(undefined); setPosition(code); }} />
             : <Notice>{mode === 'integrated'
-                ? 'No positions are mapped to your department. Complete the position mapping in Payfactor Admin.'
-                : 'No active job titles are available for your department.'}</Notice>}
+                ? 'No positions are available from Payfactor Admin.'
+                : 'No active job titles are available.'}</Notice>}
         {position && !active && <Notice>Validating positionÃ¢â‚¬Â¦</Notice>}
         {active?.error && <Notice error>{active.error}</Notice>}
         {active?.mapping && <RequisitionDetails key={position} {...{ catalog, position, csrf, mode, onClose, onSaved }} mapping={active.mapping} />}
@@ -57,12 +59,13 @@ function RequisitionForm({ csrf, mode, onClose, onSaved }: { csrf: string; mode:
 }
 
 function RequisitionDetails({ catalog, mapping, position, csrf, mode, onClose, onSaved }: {
-    catalog: Catalog; mapping: Mapping; position: string; csrf: string; mode: Mode; onClose: () => void; onSaved: () => void;
+    catalog: Catalog; mapping: Mapping; position: string; csrf: string; mode: Mode; onClose: () => void; onSaved: (message: string) => void;
 }) {
     const integrated = mode === 'integrated';
     const [fields, setFields] = useState({ employment: '',
         location: integrated && mapping.locations.length === 1 ? mapping.locations[0].value : '',
-        workMode: '', manager: '', specialist: '', salary: '', count: '1', justification: '', expectation: '', route: '' });
+        workMode: '', manager: '', specialist: '', salary: '', count: '1', justification: '', expectation: '',
+        route: '', specialApprover: '' });
     const [recruiters, setRecruiters] = useState<string[]>([]);
     const [confirm, setConfirm] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -77,12 +80,18 @@ function RequisitionDetails({ catalog, mapping, position, csrf, mode, onClose, o
     const positionLevel = mapping.locations.find(location => location.value === fields.location)?.level;
     const change = (name: keyof typeof fields) => (value: string) => {
         setFields(current => ({ ...current, [name]: value,
-            ...(['employment', 'location'].includes(name) ? { route: '' } : {}) }));
+            ...(['employment', 'location'].includes(name) ? { route: '' } : {}),
+            ...(['employment', 'location', 'route'].includes(name) ? { specialApprover: '' } : {}) }));
     };
     const salary = Number(fields.salary);
     const belowBand = !!approval?.band && salary > 0 && salary < Number(approval.band.min);
     const aboveMid = approval?.band?.mid != null && salary > Number(approval.band.mid);
     const aboveMax = approval?.band?.max != null && salary > Number(approval.band.max);
+    const needsSpecialApprover = aboveMid || aboveMax;
+    const specialManagers = catalog.specialManagers.filter(manager =>
+        !approvers?.some(approver => String(approver.identityCode) === manager.value));
+    const specialApprover = needsSpecialApprover
+        ? specialManagers.find(manager => manager.value === fields.specialApprover) : undefined;
     const bandAmounts = ([['min', 'Minimum'], ['mid', 'Midpoint'], ['max', 'Maximum']] as const)
         .filter(([key]) => !integrated || approval?.band?.[key] != null);
     const money = (value: Row[string] | undefined) => value == null ? 'â€”' : new Intl.NumberFormat().format(Number(value));
@@ -90,8 +99,10 @@ function RequisitionDetails({ catalog, mapping, position, csrf, mode, onClose, o
         setBusy(true);
         setError('');
         try {
-            await api(endpoint, {}, { csrf, body: { position, ...fields, recruiters } });
-            onSaved();
+            const result = await api<EmailResult>(endpoint, {}, {
+                csrf, body: { position, ...fields, specialApprover: specialApprover?.value ?? '', recruiters },
+            });
+            onSaved(withEmailWarning('Requisition submitted for approval.', result));
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {
@@ -166,12 +177,18 @@ function RequisitionDetails({ catalog, mapping, position, csrf, mode, onClose, o
             {routeError && <Notice error>{routeError}</Notice>}
             {fields.route && (approvers?.length ?
                 <ol className="grid list-decimal gap-1 ps-5! text-sm">{approvers.map(approver =>
-                    <li key={approver.orderNo} value={Number(approver.orderNo)}>{approver.name}</li>)}</ol> :
+                    <li key={approver.orderNo} value={Number(approver.orderNo)}>{approver.name}</li>)}
+                    {specialApprover && <li>{specialApprover.label} (Special approver)</li>}
+                </ol> :
                 approvers && <Notice>No approvers are assigned to this route.</Notice>)}
+            {needsSpecialApprover && <Dropdown label="Special approver" options={specialManagers}
+                value={specialApprover?.value ?? ''} onChange={change('specialApprover')} />}
+            {needsSpecialApprover && !specialManagers.length && <Notice error>No additional managers are available for this route.</Notice>}
         </section>
         <div className="md:col-span-2"><FormActions>
             <Action action="cancel" onClick={onClose} />
-            <Action action="save" label="Submit for approval" submit disabled={!approvers?.length || !recruiters.length || belowBand || !!approval?.warning} />
+            <Action action="save" label="Submit for approval" submit disabled={!approvers?.length || !recruiters.length
+                || belowBand || !!approval?.warning || (needsSpecialApprover && !specialApprover)} />
         </FormActions></div>
         {confirm && <Confirm title="Submit requisition for approval?" onCancel={() => { setConfirm(false); setError(''); }}
             onSave={save} busy={busy} error={error} />}
@@ -216,12 +233,12 @@ export function RequisitionWorkspace({ csrf, search, mode }: { csrf: string; sea
         }
     }
     if (adding) return <RequisitionForm csrf={csrf} mode={mode} onClose={() => setAdding(false)}
-        onSaved={() => complete('Requisition submitted for approval.')} />;
+        onSaved={complete} />;
     if (viewing) return <RequisitionRequestDetails id={viewing} mode={mode} csrf={csrf} onBack={() => setViewing('')}
         onCancelled={() => { setViewing(''); complete('Requisition cancelled.'); }} />;
     if (viewingCandidates) return <RequisitionCandidates id={viewingCandidates} onBack={() => setViewingCandidates('')} />;
     if (selected) return <ApprovalDecision {...selected} csrf={csrf} onBack={() => setSelected(undefined)}
-        onSaved={() => complete('Approval decision saved.')} />;
+        onSaved={complete} />;
     const active = data?.tabs[tab];
     const add = <Action action="add" label="Add Requisition" onClick={() => { setMessage(''); setAdding(true); }} />;
     return <>
@@ -323,7 +340,7 @@ function RequisitionRequestDetails({ id, mode, csrf, onBack, onCancelled }: {
 }
 
 function ApprovalDecision({ id, row, columns, csrf, onBack, onSaved }: {
-    id: string; row: Row; columns: Columns; csrf: string; onBack: () => void; onSaved: () => void;
+    id: string; row: Row; columns: Columns; csrf: string; onBack: () => void; onSaved: (message: string) => void;
 }) {
     const { data, error: loadError } = useApi<{ request: Row; canRespond: boolean; approvals: Row[] }>(endpoint, { view: 'decision', id });
     const [response, setResponse] = useState<1 | 2>();
@@ -334,8 +351,8 @@ function ApprovalDecision({ id, row, columns, csrf, onBack, onSaved }: {
         setBusy(true);
         setError('');
         try {
-            await api(endpoint, {}, { csrf, body: { operation: 'decision', id, response, comment } });
-            onSaved();
+            const result = await api<EmailResult>(endpoint, {}, { csrf, body: { operation: 'decision', id, response, comment } });
+            onSaved(withEmailWarning('Approval decision saved.', result));
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {

@@ -57,6 +57,7 @@ function employeeCatalogs(): array
         'cost-centers' => ['table' => 'costCenter', 'key' => 'costCode', 'name' => 'costName', 'codeLimit' => 20, 'nameLimit' => 100],
         'departments' => ['table' => 'department', 'key' => 'departmentCode', 'name' => 'departmentName', 'codeLimit' => 20, 'nameLimit' => 100],
         'job-categories' => ['table' => 'jobcategory', 'key' => 'jobCategoryCode', 'name' => 'jobCategoryName', 'codeLimit' => 20, 'nameLimit' => 100],
+        'positions' => ['table' => 'position', 'key' => 'positionCode', 'name' => 'positionName', 'codeLimit' => 20, 'nameLimit' => 100],
     ];
 }
 
@@ -67,6 +68,19 @@ function employeeCatalogRows(array $spec): array
     $name = $spec['name'];
     return selectRows("SELECT DISTINCT `$key` AS code, `$name` AS name FROM `$table`
         WHERE NULLIF(TRIM(`$key`), '') IS NOT NULL ORDER BY name, code");
+}
+
+function employeeCatalogSheets(): array
+{
+    return [
+        'employment-types' => 'Employment Types',
+        'work-modes' => 'Work Mode',
+        'locations' => 'Locations',
+        'cost-centers' => 'Cost Centers',
+        'departments' => 'Departments',
+        'job-categories' => 'Job Category',
+        'positions' => 'Positions',
+    ];
 }
 
 function employeeAdminText(array $input, string $key, int $limit): string
@@ -116,63 +130,102 @@ function resetEmployeePassword(array $input, string $loginUsername, string $acto
         if ((int) ((end($actorRoles) ?: [])['roleId'] ?? 0) !== 999999) {
             throw new ApiError('An active System Admin role is required to reset passwords.', 403);
         }
-        $target = selectRows('SELECT username, identityid, pStatus, access_locked FROM users WHERE username = ? FOR UPDATE',
+        $target = selectRows('SELECT username, identityid, email, pStatus, access_locked FROM users WHERE username = ? FOR UPDATE',
             [$username])[0] ?? null;
-        if (!$target || (int) $target['access_locked'] !== 0 || !in_array($target['pStatus'], ['D', 'E'], true)) {
-            throw new ApiError('The selected Payfactor account is unavailable for password reset.', 422);
+        if (!$target || !in_array($target['pStatus'], ['D', 'E'], true)) {
+            throw new ApiError('Enter the username of an active Payfactor account.', 422);
+        }
+        if ((int) $target['access_locked'] !== 0) {
+            throw new ApiError('This Payfactor account is locked. Unlock it in Payfactor before resetting its password.', 422);
         }
         $identity = in_array(strtolower($target['username']), ['ftsi', 'so_admin'], true) ? $target['username'] : $target['identityid'];
         if (!$identity || procedureRows('sp_rbpUserRoles', [11, 0, 0, 0, 0, 0, $identity]) === []) {
             throw new ApiError('The selected account needs an active recruitment role.', 422);
         }
+        $matches = empty($target['identityid']) ? [] : selectRows(
+            'SELECT emailAddress FROM `identity` WHERE identityId = ? LIMIT 2 FOR UPDATE', [$target['identityid']]);
+        if (count($matches) > 1) {
+            throw new ApiError('The account matches multiple employee identities. Resolve the duplicate identities before resetting the password.', 409);
+        }
+        $email = trim((string) ($matches === [] ? $target['email'] : $matches[0]['emailAddress']));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new ApiError($matches === []
+                ? 'Set a valid email address on this Payfactor account before resetting the password.'
+                : 'Set a valid email address on the employee identity before resetting the password.', 422);
+        }
         $password = bin2hex(random_bytes(12));
         $db->prepare('UPDATE users SET password = ? WHERE username = ?')
             ->execute([encodePayfactorPassword($password, $target['username']), $target['username']]);
-        return ['username' => $target['username'], 'password' => $password];
+        emailEmployeePassword($email, $target['username'], $password, 'Payfactor password reset');
+        return ['username' => $target['username'], 'email' => $email];
     });
 }
 
-function saveEmployeeCatalogRows(array $spec, array $rows, string $actor): int
+function emailEmployeePassword(string $email, string $username, string $password, string $subject): void
 {
-    return employeeAdminTransaction(static function (PDO $db) use ($spec, $rows, $actor): int {
-        $table = $spec['table'];
-        $key = $spec['key'];
-        $name = $spec['name'];
-        $select = "SELECT `$name` AS name FROM `$table` WHERE `$key` = ? FOR UPDATE";
-        $columns = "`$key`, `$name`";
-        $values = '?, ?';
-        if ($table === 'labor') {
-            $columns .= ', active';
-            $values .= ', 1';
-        }
-        if ($table === 'workmodeMaster') {
-            $columns .= ', createdBy';
-            $values .= ', ?';
-        }
-        $insert = $db->prepare("INSERT INTO `$table` ($columns) VALUES ($values)");
+    require_once __DIR__ . '/credentials.php';
+    sendCompanySmtp(companySmtpSettings(), $email, $subject,
+        "Sign in to Payfactor with the credentials below.\n\nUsername: $username\nTemporary password: $password\n\n"
+        . "Change your password after signing in. If you did not expect this email, contact your Payfactor administrator.",
+        'The mail server did not accept the credentials email. Check the company mail settings and try again.');
+}
+
+function saveEmployeeCatalogs(array $groups, string $actor, bool $workbook = false): int
+{
+    return employeeAdminTransaction(static function (PDO $db) use ($groups, $actor, $workbook): int {
         $added = 0;
-        foreach ($rows as $record => $row) {
-            $code = employeeAdminText($row, 'code', $spec['codeLimit']);
-            $label = employeeAdminText($row, 'name', $spec['nameLimit']);
-            $existing = selectRows($select, [$code]);
-            foreach ($existing as $item) {
-                if ($item['name'] !== $label) {
-                    throw new ApiError("Record $record uses a code with an existing name.", 409);
-                }
-            }
-            if ($existing === []) {
-                $insert->execute($table === 'workmodeMaster' ? [$code, $label, $actor] : [$code, $label]);
-                ++$added;
-            }
+        $catalogs = employeeCatalogs();
+        foreach ($groups as $catalog => $rows) {
+            $sheet = $workbook ? employeeCatalogSheets()[$catalog] : null;
+            $added += writeEmployeeCatalogRows($db, $catalogs[$catalog], $rows, $actor, $sheet);
         }
         return $added;
     });
 }
 
+function writeEmployeeCatalogRows(PDO $db, array $spec, array $rows, string $actor, ?string $sheet): int
+{
+    $table = $spec['table'];
+    $key = $spec['key'];
+    $name = $spec['name'];
+    $select = "SELECT `$name` AS name FROM `$table` WHERE `$key` = ? FOR UPDATE";
+    $columns = "`$key`, `$name`";
+    $values = '?, ?';
+    if ($table === 'labor') {
+        $columns .= ', active';
+        $values .= ', 1';
+    }
+    if ($table === 'workmodeMaster') {
+        $columns .= ', createdBy';
+        $values .= ', ?';
+    }
+    $insert = $db->prepare("INSERT INTO `$table` ($columns) VALUES ($values)");
+    $added = 0;
+    foreach ($rows as $record => $row) {
+        $code = employeeAdminText($row, 'code', $spec['codeLimit']);
+        $label = employeeAdminText($row, 'name', $spec['nameLimit']);
+        $existing = selectRows($select, [$code]);
+        foreach ($existing as $item) {
+            if ($item['name'] !== $label) {
+                $where = $sheet === null ? "Record $record" : "$sheet, row $record";
+                throw new ApiError("$where: Code '$code' is already mapped to a different name.", 409);
+            }
+        }
+        if ($existing === []) {
+            $insert->execute($table === 'workmodeMaster' ? [$code, $label, $actor] : [$code, $label]);
+            ++$added;
+        }
+    }
+    return $added;
+}
+
 function employeeIdentityList(): array
 {
     return selectRows('SELECT i.identityId, i.firstName, i.lastName, i.emailAddress AS email,
-        m.departmentCode, m.positionCode
+        m.departmentCode, m.positionCode,
+        COALESCE((SELECT COALESCE(roles.name, r.roleId)
+            FROM rbpUserRoles r LEFT JOIN rbpRoleMaster roles ON roles.code = r.roleId
+            WHERE r.code = i.code AND r.status = 1 ORDER BY r.id DESC, roles.id DESC LIMIT 1), \'Unassigned\') AS roleName
         FROM `identity` i
         LEFT JOIN vw_rpt_max_employeemovement latest ON latest.Code = i.code
         LEFT JOIN employeeMovement m ON m.code = i.code AND m.lineId = latest.LineId
@@ -204,10 +257,10 @@ function employeeIdentityDetail(string $id): array
         'movement' => latestEmployeeMovement($identity['code']),
         'accounts' => selectRows('SELECT username, pStatus, access_locked FROM users WHERE identityid = ? ORDER BY username', [$id]),
         'role' => selectRows('SELECT roleId FROM rbpUserRoles WHERE code = ? AND status = 1 ORDER BY id DESC LIMIT 1', [$identity['code']])[0]['roleId'] ?? '',
-        'roles' => selectRows('SELECT code, name FROM rbpRoleMaster WHERE status = 1 ORDER BY id'),
+        'roles' => assignableEmployeeRoles(),
         'choices' => [
             'departmentCode' => employeeCatalogRows($catalogs['departments']),
-            'positionCode' => employeeCatalogRows(['table' => 'position', 'key' => 'positionCode', 'name' => 'positionName']),
+            'positionCode' => employeeCatalogRows($catalogs['positions']),
             'costCode' => employeeCatalogRows($catalogs['cost-centers']),
             'jobCategoryCode' => employeeCatalogRows($catalogs['job-categories']),
             'laborCode' => selectRows('SELECT DISTINCT laborCode AS code, laborName AS name FROM labor WHERE COALESCE(active, 1) = 1 AND NULLIF(TRIM(laborCode), \'\') IS NOT NULL ORDER BY name, code'),
@@ -218,61 +271,120 @@ function employeeIdentityDetail(string $id): array
 
 function createEmployeeIdentities(array $rows, string $actor): int
 {
-    return employeeAdminTransaction(static function (PDO $db) use ($rows, $actor): int {
-        $insert = $db->prepare('INSERT INTO `identity` (identityId, firstName, middleName, lastName, emailAddress, createdBy)
-            VALUES (?, ?, \'\', ?, ?, ?)');
-        foreach ($rows as $record => $row) {
-            $id = employeeAdminText($row, 'identityId', 20);
-            $email = employeeAdminText($row, 'email', 50);
-            if (strcasecmp($id, 'ftsi') === 0 || strcasecmp($id, 'so_admin') === 0 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                throw new ApiError("Record $record must have an employee identity ID and a valid email address.", 422);
-            }
-            if (selectRows('SELECT code FROM `identity` WHERE identityId = ? FOR UPDATE', [$id])) {
-                throw new ApiError("Record $record uses an existing identity ID.", 409);
-            }
-            $insert->execute([$id, employeeAdminText($row, 'firstName', 50), employeeAdminText($row, 'lastName', 50), $email, $actor]);
-        }
-        return count($rows);
+    return employeeAdminTransaction(static fn (PDO $db): int => writeEmployeeIdentities($db, $rows, $actor));
+}
+
+function employeeIdentityFields(): array
+{
+    return ['identityId' => 20, 'firstName' => 50, 'lastName' => 50, 'email' => 50];
+}
+
+function updateEmployeeIdentity(array $input): array
+{
+    $fields = employeeIdentityFields();
+    $id = employeeAdminText($input, 'identityId', $fields['identityId']);
+    $firstName = employeeAdminText($input, 'firstName', $fields['firstName']);
+    $lastName = employeeAdminText($input, 'lastName', $fields['lastName']);
+    $email = employeeAdminText($input, 'email', $fields['email']);
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        throw new ApiError('Enter a valid employee email address.', 422);
+    }
+    return employeeAdminTransaction(static function (PDO $db) use ($id, $firstName, $lastName, $email): array {
+        $identity = employeeIdentity($id, true);
+        $db->prepare('UPDATE `identity` SET firstName = ?, lastName = ?, emailAddress = ?, dateUpdated = NOW() WHERE code = ?')
+            ->execute([$firstName, $lastName, $email, $identity['code']]);
+        return ['saved' => true];
     });
 }
 
+function writeEmployeeIdentities(PDO $db, array $rows, string $actor, ?string $sheet = null): int
+{
+    $insert = $db->prepare('INSERT INTO `identity` (identityId, firstName, middleName, lastName, emailAddress, createdBy)
+        VALUES (?, ?, \'\', ?, ?, ?)');
+    foreach ($rows as $record => $row) {
+        $where = $sheet === null ? "Record $record" : "$sheet, row $record";
+        $id = employeeAdminText($row, 'identityId', 20);
+        $email = employeeAdminText($row, 'email', 50);
+        if (strcasecmp($id, 'ftsi') === 0 || strcasecmp($id, 'so_admin') === 0 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new ApiError("$where: Enter an employee identity ID and a valid email address.", 422);
+        }
+        if (selectRows('SELECT code FROM `identity` WHERE identityId = ? FOR UPDATE', [$id])) {
+            throw new ApiError("$where: Identity ID '$id' already exists.", 409);
+        }
+        $insert->execute([$id, employeeAdminText($row, 'firstName', 50), employeeAdminText($row, 'lastName', 50), $email, $actor]);
+    }
+    return count($rows);
+}
+
 function addEmployeeMovement(array $input): int
+{
+    return employeeAdminTransaction(static fn (PDO $db): int => writeEmployeeMovement($db, $input));
+}
+
+function employeeMovementCodes(): array
+{
+    return [
+        'departmentCode' => ['department', 'departmentCode', 20],
+        'positionCode' => ['position', 'positionCode', 20],
+        'costCode' => ['costCenter', 'costCode', 20],
+        'jobCategoryCode' => ['jobcategory', 'jobCategoryCode', 20],
+        'laborCode' => ['labor', 'laborCode', 20],
+        'locationCode' => ['location', 'locationCode', 50],
+    ];
+}
+
+function writeEmployeeMovement(PDO $db, array $input, bool $workbook = false): int
 {
     $id = employeeAdminText($input, 'identityId', 20);
     $date = employeeAdminText($input, 'dateEffective', 10);
     $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $date);
     if (!$parsed || $parsed->format('Y-m-d') !== $date) {
-        throw new ApiError('Enter a valid effective date.', 422);
+        throw new ApiError('Enter a valid effective date in YYYY-MM-DD format.', 422);
     }
-    return employeeAdminTransaction(static function (PDO $db) use ($input, $id, $date): int {
-        $identity = employeeIdentity($id, true);
-        $movement = latestEmployeeMovement($identity['code']);
-        if (!empty($movement['dateEffective']) && $date < $movement['dateEffective']) {
-            throw new ApiError('The effective date must be on or after the latest movement.', 422);
+    $identity = employeeIdentity($id, true);
+    $movement = latestEmployeeMovement($identity['code']);
+    if ($workbook && selectRows('SELECT 1 FROM employeeMovement WHERE code = ? AND dateEffective = ? LIMIT 1',
+        [$identity['code'], $date])) {
+        throw new ApiError("Identity ID '$id' already has a movement dated $date.", 409);
+    }
+    if (!empty($movement['dateEffective']) && $date < $movement['dateEffective']) {
+        throw new ApiError('The effective date must be on or after the latest movement.', 422);
+    }
+    $codes = [];
+    foreach (employeeMovementCodes() as $field => [$table, $key, $limit]) {
+        $value = employeeAdminText($input, $field, $limit);
+        $filter = $table === 'labor' ? ' AND COALESCE(active, 1) = 1' : '';
+        if (!selectRows("SELECT 1 FROM `$table` WHERE `$key` = ?$filter LIMIT 1 LOCK IN SHARE MODE", [$value])) {
+            throw new ApiError($workbook ? "Unknown or inactive $field '$value'." : "Select an existing $field.", 422);
         }
-        $codes = [];
-        foreach ([
-            'departmentCode' => ['department', 'departmentCode', 20],
-            'positionCode' => ['position', 'positionCode', 20],
-            'costCode' => ['costCenter', 'costCode', 20],
-            'jobCategoryCode' => ['jobcategory', 'jobCategoryCode', 20],
-            'laborCode' => ['labor', 'laborCode', 20],
-            'locationCode' => ['location', 'locationCode', 50],
-        ] as $field => [$table, $key, $limit]) {
-            $value = employeeAdminText($input, $field, $limit);
-            $filter = $table === 'labor' ? ' AND COALESCE(active, 1) = 1' : '';
-            if (!selectRows("SELECT 1 FROM `$table` WHERE `$key` = ?$filter LIMIT 1 LOCK IN SHARE MODE", [$value])) {
-                throw new ApiError("Select an existing $field.", 422);
+        $codes[$field] = $value;
+    }
+    $line = (int) ($movement['lineId'] ?? 0) + 1;
+    $db->prepare('INSERT INTO employeeMovement
+        (code, lineId, departmentCode, positionCode, costCode, jobCategoryCode, laborCode, dateEffective)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)')->execute([$identity['code'], $line,
+            $codes['departmentCode'], $codes['positionCode'], $codes['costCode'], $codes['jobCategoryCode'], $codes['laborCode'], $date]);
+    $db->prepare('UPDATE `identity` SET location = ?, dateUpdated = NOW() WHERE code = ?')->execute([$codes['locationCode'], $identity['code']]);
+    return $line;
+}
+
+function saveEmployeeMovementWorkbook(array $groups, string $actor): int
+{
+    return employeeAdminTransaction(static function (PDO $db) use ($groups, $actor): int {
+        $identities = $groups['identity'] ?? [];
+        $movements = $groups['movement'] ?? [];
+        if ($identities !== []) {
+            writeEmployeeIdentities($db, $identities, $actor, 'Employee Identities');
+        }
+        foreach ($movements as $record => $row) {
+            try {
+                writeEmployeeMovement($db, $row, true);
+            } catch (ApiError $error) {
+                $status = $error->getCode() === 404 ? 422 : $error->getCode();
+                throw new ApiError("Employee Movement, row $record: " . $error->getMessage(), $status);
             }
-            $codes[$field] = $value;
         }
-        $line = (int) ($movement['lineId'] ?? 0) + 1;
-        $db->prepare('INSERT INTO employeeMovement
-            (code, lineId, departmentCode, positionCode, costCode, jobCategoryCode, laborCode, dateEffective)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)')->execute([$identity['code'], $line,
-                $codes['departmentCode'], $codes['positionCode'], $codes['costCode'], $codes['jobCategoryCode'], $codes['laborCode'], $date]);
-        $db->prepare('UPDATE `identity` SET location = ?, dateUpdated = NOW() WHERE code = ?')->execute([$codes['locationCode'], $identity['code']]);
-        return $line;
+        return count($identities) + count($movements);
     });
 }
 
@@ -291,7 +403,12 @@ function existingPayfactorUserRoles(): array
             SELECT 1 FROM users u WHERE u.identityid = i.identityId AND COALESCE(u.access_locked, 0) = 0
                 AND u.pStatus NOT IN ('', '0', 'T') AND u.username NOT IN ('ftsi', 'so_admin'))
         ORDER BY fullName, i.identityId");
-    return ['rows' => $rows, 'roles' => selectRows('SELECT code, name FROM rbpRoleMaster WHERE status = 1 ORDER BY id')];
+    return ['rows' => $rows, 'roles' => assignableEmployeeRoles()];
+}
+
+function assignableEmployeeRoles(): array
+{
+    return selectRows("SELECT code, name FROM rbpRoleMaster WHERE status = 1 AND code <> '100004' ORDER BY id");
 }
 
 function requireEmployeeRoleAdmin(string $actor): void
@@ -340,6 +457,9 @@ function saveExistingPayfactorUserRole(array $input, string $actor): array
 
 function employeeRoleName(string $role, string $employeeCode): string
 {
+    if ($role === '100004') {
+        throw new ApiError('The Doc Staff role is retired. Choose an active recruitment role.', 422);
+    }
     $row = selectRows('SELECT name FROM rbpRoleMaster WHERE code = ? AND status = 1 LIMIT 1 LOCK IN SHARE MODE', [$role])[0] ?? null;
     if ($row === null) {
         throw new ApiError('Choose an active recruitment role.', 422);
@@ -393,17 +513,15 @@ function saveEmployeeAccess(array $input, string $actor): array
         if ($login !== []) {
             return ['created' => false];
         }
-        $email = $identity['emailAddress'] ?? '';
-        $email = strlen($email) <= 50 && filter_var($email, FILTER_VALIDATE_EMAIL) ? $email : null;
-        $password = bin2hex(random_bytes(12));
-        $encoded = openssl_encrypt($password, 'AES-256-CBC', hash('sha256', $username), 0,
-            substr(hash('sha256', 'p@yf@ct0rt34m2018'), 0, 16));
-        if ($encoded === false) {
-            throw new ApiError('The initial credentials could not be generated.', 500);
+        $email = trim((string) ($identity['emailAddress'] ?? ''));
+        if (strlen($email) > 50 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new ApiError('Set a valid employee email address before creating an account.', 422);
         }
+        $password = bin2hex(random_bytes(12));
         $db->prepare("INSERT INTO users (identityid, username, password, usertype, pStatus, firstName, lastName, email, access_locked)
             VALUES (?, ?, ?, 'user', 'D', ?, ?, ?, 0)")
-            ->execute([$id, $username, base64_encode($encoded), $identity['firstName'], $identity['lastName'], $email]);
-        return ['created' => true, 'username' => $username, 'initialPassword' => $password];
+            ->execute([$id, $username, encodePayfactorPassword($password, $username), $identity['firstName'], $identity['lastName'], $email]);
+        emailEmployeePassword($email, $username, $password, 'Your Payfactor account');
+        return ['created' => true, 'username' => $username, 'email' => $email];
     });
 }

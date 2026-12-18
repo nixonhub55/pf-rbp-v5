@@ -64,12 +64,15 @@ export function Action({ action, label: customLabel, onClick, disabled, submit }
     return action === 'edit' ? <EditAvailability disabled={disabled}>{button}</EditAvailability> : button;
 }
 
-export function Confirm({ title, warning, onCancel, onSave, busy, error }: {
-    title: string; warning?: string; onCancel: () => void; onSave: () => void; busy: boolean; error: string;
+export function Confirm({ title, warning, email, onCancel, onSave, busy, error }: {
+    title: string; warning?: string; email?: string; onCancel: () => void;
+    onSave: (sendEmail: boolean) => void; busy: boolean; error: string;
 }) {
     const modal = useRef<HTMLDialogElement>(null);
+    const [sendEmail, setSendEmail] = useState(true);
     const heading = useId();
     const description = useId();
+    const emailDescription = useId();
     useEffect(() => modal.current?.showModal(), []);
     return <dialog ref={modal} role="alertdialog" aria-labelledby={heading} aria-describedby={warning ? description : undefined}
         onCancel={event => {
@@ -84,11 +87,20 @@ export function Confirm({ title, warning, onCancel, onSave, busy, error }: {
         </h2>
         <div className="px-4! pb-3.5!">
             {warning && <p id={description} className="mt-4! rounded-md border border-amber-200 bg-amber-50 p-3! text-sm text-amber-950">{warning}</p>}
+            {email && <div className="mt-4! space-y-2! text-sm">
+                <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={sendEmail} disabled={busy}
+                        aria-describedby={sendEmail ? emailDescription : undefined}
+                        onChange={event => setSendEmail(event.target.checked)} />
+                    Send email
+                </label>
+                {sendEmail && <p id={emailDescription} className="rounded-md border border-blue-200 bg-blue-50 p-3! text-blue-950">{email}</p>}
+            </div>}
             {error && <Notice error><span className="wrap-anywhere whitespace-pre-line">{error}</span></Notice>}
             <FormActions>
                 <Action action="cancel" label={warning ? 'Cancel' : 'No'} onClick={onCancel} disabled={busy} />
                 <Action action={warning ? 'delete' : 'save'} label={busy ? 'Working…' : warning ? 'Yes, I understand' : 'Yes'}
-                    onClick={onSave} disabled={busy} />
+                    onClick={() => onSave(Boolean(email) && sendEmail)} disabled={busy} />
             </FormActions>
         </div>
     </dialog>;
@@ -147,13 +159,14 @@ export function Table({ columns, rows, summary, action, rowAction, onRowClick, r
 }) {
     const [search, setSearch] = useState('');
     const [page, setPage] = useState(0);
-    const [size, setSize] = useState(10);
+    const [pageSize, setPageSize] = useState<number | 'all'>(10);
     const [sort, setSort] = useState<{ key: string; direction: number }>();
     const keys = Object.keys(columns);
     const results = rows.filter(row => keys.some(key => display(row[key]).toLowerCase().includes(search.toLowerCase())));
     if (sort) {
         results.sort((a, b) => sort.direction * display(a[sort.key]).localeCompare(display(b[sort.key]), undefined, { numeric: true }));
     }
+    const size = pageSize === 'all' ? Math.max(1, results.length) : pageSize;
     const last = Math.max(0, Math.ceil(results.length / size) - 1);
     const current = Math.min(page, last);
     return <section className="min-w-0">
@@ -162,8 +175,13 @@ export function Table({ columns, rows, summary, action, rowAction, onRowClick, r
         </div>}
         <div className="mb-3! flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600">
             <label className="flex items-center gap-2">Show
-                <select className="rbp-field px-2! py-1!" value={size} onChange={event => { setSize(Number(event.target.value)); setPage(0); }}>
+                <select className="rbp-field px-2! py-1!" value={pageSize} onChange={event => {
+                    const value = event.target.value;
+                    setPageSize(value === 'all' ? 'all' : Number(value));
+                    setPage(0);
+                }}>
                     {[10, 25, 50].map(value => <option key={value}>{value}</option>)}
+                    <option value="all">All</option>
                 </select> entries
             </label>
             <input type="search" aria-label="Search table" placeholder="Search…" className="rbp-field px-3! py-2!"
@@ -193,10 +211,10 @@ export function Table({ columns, rows, summary, action, rowAction, onRowClick, r
         </div>
         <div className="mt-3! flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
             <span>{results.length === 0 ? '0 entries' : `${current * size + 1}–${Math.min((current + 1) * size, results.length)} of ${results.length} entries`}</span>
-            <div className="flex gap-2">
+            {pageSize !== 'all' && <div className="flex gap-2">
                 <button type="button" className="rbp-field px-2! py-1! disabled:opacity-50" disabled={current === 0} onClick={() => setPage(current - 1)}>Previous</button>
                 <button type="button" className="rbp-field px-2! py-1! disabled:opacity-50" disabled={current === last} onClick={() => setPage(current + 1)}>Next</button>
-            </div>
+            </div>}
         </div>
     </section>;
 }

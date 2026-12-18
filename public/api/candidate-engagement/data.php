@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../requisition/state.php';
+require_once __DIR__ . '/../recruitment-mail.php';
 
 function openCandidateEngagementQueue(string $actor): array
 {
@@ -27,6 +28,14 @@ function candidateEngagement(array $query, string $actor, bool $write = false): 
     }
     if ($write) {
         saveCandidateEngagement($id, $actor, $query);
+        if (($query['operation'] ?? '') === 'decision') {
+            $message = match ($query['decision']) {
+                1 => 'Your application has progressed to the next stage. The recruitment team will be in touch about the next steps.',
+                2 => 'Thank you for your interest. We will not be moving forward with your application at this time.',
+                3 => 'Your application is still under review. The recruitment team will be in touch when there is an update.',
+            };
+            return recruitmentApplicantUpdate($query, $id, 'Application status update', $message);
+        }
         return ['saved' => true];
     }
     $touchPoints = procedureRows('sp_touchPointMaster', [0, 0, $id, 0, 0, 0, 0, 0]);

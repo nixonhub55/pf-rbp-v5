@@ -96,7 +96,9 @@ function SetupForm({ data, route, mode, section, id, csrf, onBack, onSaved }: De
         ? { ...options, workModes: trackOptions('workModes', values.centers), levels: trackOptions('levels', values.centers) } : options;
     const fields = section === 'tracks' ? data.fields.map(field =>
         field.key === 'centers' ? { ...field, label: 'Cost center', kind: 'singleCenter' } : field)
-        : section === 'questions' ? data.fields.filter(field => field.key !== 'questions') : data.fields;
+        : section === 'questions' ? data.fields.filter(field => field.key !== 'questions')
+        : section === 'stages' && id ? data.fields.map(field => field.key === 'code' ? { ...field, kind: 'readOnly' } : field)
+        : data.fields;
     const loadingOptions = Boolean(department) && scoped.data?.optionDepartment !== department && data.optionDepartment !== department;
     const [confirm, setConfirm] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -334,7 +336,9 @@ function SetupField({ field, value, options, sibling, onChange }: {
     if (kind === 'items') {
         const rows = value as Values[];
         const uniqueGroups = field.children.some(child => child.kind === 'taskGroup');
+        const approverField = field.children.find(child => child.kind === 'approver');
         const selectedGroups = new Set(rows.map(row => row.code));
+        const selectedApprovers = new Set(approverField ? rows.map(row => row[approverField.key]) : []);
         const availableGroups = (options.taskGroup ?? []).filter(option => !selectedGroups.has(option.value));
         const canAdd = !uniqueGroups || availableGroups.length > rows.filter(row => !row.code).length;
         return <fieldset className="grid gap-3 rounded-lg border border-slate-200 p-4! sm:col-span-2">
@@ -342,6 +346,9 @@ function SetupField({ field, value, options, sibling, onChange }: {
             {rows.map((item, index) => <section key={index} className="grid gap-3 rounded-md border border-slate-200 p-3!">
                 <SetupFields fields={field.children} values={item} options={uniqueGroups ? { ...options,
                     taskGroup: (options.taskGroup ?? []).filter(option => option.value === item.code || !selectedGroups.has(option.value)),
+                } : approverField ? { ...options,
+                    approver: (options.approver ?? []).filter(option =>
+                        option.value === item[approverField.key] || !selectedApprovers.has(option.value)),
                 } : options}
                     onChange={update => onChange(rows.map((row, position) => position === index ? update : row))} />
                 <FormActions><Action action="delete" label={uniqueGroups ? 'Remove group' : 'Remove item'}
@@ -396,7 +403,7 @@ function SetupField({ field, value, options, sibling, onChange }: {
             {text && text !== '0' && !choices.some(option => option.value === text) && <option value={text}>{text}</option>}
             {choices.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </SearchableSelect> : kind === 'textarea' ? <textarea className={control} rows={3} value={text}
-            onChange={event => onChange(event.target.value)} /> : <input className={control} required readOnly={kind === 'department'}
+            onChange={event => onChange(event.target.value)} /> : <input className={control} required readOnly={kind === 'department' || kind === 'readOnly'}
             type={kind === 'number' ? 'number' : 'text'} min={kind === 'number' ? 0 : undefined} value={text}
             onChange={event => onChange(event.target.value)} />}
     </label>;

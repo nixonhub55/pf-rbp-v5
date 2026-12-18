@@ -2,7 +2,7 @@
 
 From this directory, install dependencies with `npm ci`. Set the database connection in `.env` using `.env.example` as a reference, or provide the same variables to PHP through its environment. The API uses PHP 8.2 with PDO MySQL, OpenSSL, and mbstring.
 
-Run `npm run api` and `npm run dev` in separate terminals. Open the URL printed by Vite. With `RBP_MODE=0` (the default), RBP reads the kiosk's `current_user` and `database` cookies as launch context. With `RBP_MODE=1`, sign in through React with a Payfactor account assigned an RBP role. The mode selector changes the data source for the signed-in session.
+Run `npm run api` and `npm run dev` in separate terminals. Open the URL printed by Vite. With `RBP_MODE=0` (the default), RBP reads the kiosk's `current_user` and `database` cookies as launch context. With `RBP_MODE=1`, sign in through React with a Payfactor account assigned an RBP role. The server configuration sets the application mode.
 
 - Standalone mode manages records using the existing RBP master procedures and their reference lists.
 - Existing Payfactor mode uses Payfactor position mappings and the RBP salary band catalog shared with Standalone.

@@ -19,7 +19,8 @@ function postedChannels(string $method, array $query, array $input, string $acto
     $centers = $method === 'GET' || $operation === 'internal'
         ? procedureRows('sp_costCenterMaster', [0, 0, 0, $job['departmentCode'], 0, 0, 0, 0]) : [];
     $channels = $method === 'GET' || $operation === 'external'
-        ? procedureRows('sp_postChanelMaster', array_fill(0, 10, 0)) : [];
+        ? selectRows('SELECT code, chanel, postType, applyMethod, postingKits AS postingKitsArray
+            FROM postChanelMaster WHERE status = 1 ORDER BY id') : [];
     if ($method === 'GET') {
         $today = new DateTimeImmutable('now', new DateTimeZone('Asia/Manila'));
         $internal = procedureRows('sp_postInternalChannerMaster', [0, 0, $id, 0, 0, 0, 0, 0, 0, 0])[0] ?? [];

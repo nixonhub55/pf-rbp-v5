@@ -1,8 +1,8 @@
 import { RequisitionNotifications } from '../features/requisitionNotifications';
 import { RecruitmentSetup, recruitmentSetupRoutes } from '../features/recruitmentSetup';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { api, errorMessage, useApi, type Columns, type MenuGroup, type Mode, type Row, type Session, type User } from './api';
+import { api, errorMessage, useApi, type Columns, type MenuGroup, type Row, type Session, type User } from './api';
 import { SettingsPage, settingsPages } from '../features/settings';
 import { EmployeeSetup, IdentityAccess } from '../features/employeeAdmin';
 import { UserRoles } from '../features/userRoles';
@@ -23,7 +23,6 @@ import { OnboardingHandover } from '../features/onboardingHandover';
 import { EmployeeProfileSync } from '../features/employeeProfileSync';
 import { Icon, Notice, RecordCards, SummaryCards, Table, Tabs } from '../shared/components';
 
-const modes = { standalone: 'Standalone', integrated: 'Existing Payfactor' };
 const pathOf = (path: string) => path.split('?')[0];
 const settingsParent = (route: string) => Object.keys(settingsPages).find(key => settingsPages[key].detail === route);
 
@@ -40,17 +39,34 @@ function Brand() {
     </Link>;
 }
 
-function ModeSelect({ mode, onChange, disabled }: { mode: Mode; onChange: (mode: Mode) => void; disabled?: boolean }) {
-    return <select aria-label="Application mode" value={mode} disabled={disabled} className="rbp-field px-3! py-2! text-sm"
-        onChange={event => onChange(event.target.value as Mode)}>
-        {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-    </select>;
+function UserProfile({ user, onClose }: { user: User; onClose: () => void }) {
+    const dialog = useRef<HTMLDialogElement>(null);
+    const title = useId();
+    const { data, error } = useApi<{ identityId: string; name: string; department: string; role: string }>('session', { view: 'profile' });
+    useEffect(() => { dialog.current?.showModal(); }, []);
+    return <dialog ref={dialog} aria-labelledby={title} onClose={onClose}
+        className="rbp-dialog fixed inset-0 m-auto! max-h-[90dvh] w-[min(92vw,28rem)] overflow-auto rounded-xl border border-slate-200 bg-white p-0! shadow-xl">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5! py-4!">
+            <h2 id={title} className="font-semibold text-pfcolor">User details</h2>
+            <form method="dialog">
+                <button type="submit" className="rbp-icon-button" aria-label="Close user details"><Icon name="bi-x-lg" /></button>
+            </form>
+        </div>
+        <div className="space-y-3! px-5! py-4!">
+            <p className="break-words font-semibold text-slate-900">{data?.name ?? user.name}</p>
+            {error ? <Notice error>{error}</Notice> : !data ? <Notice>Loading user details…</Notice> :
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+                    <dt className="text-slate-600">Identity ID</dt><dd className="break-words">{data.identityId}</dd>
+                    <dt className="text-slate-600">Department</dt><dd className="break-words">{data.department}</dd>
+                    <dt className="text-slate-600">Recruitment role</dt><dd className="break-words">{data.role}</dd>
+                </dl>}
+        </div>
+    </dialog>;
 }
 
 function Login({ session, update }: { session: Session; update: (session: Session) => void }) { 
     const navigate = useNavigate();
     const { pathname, search } = useLocation();
-    const [mode, setMode] = useState<Mode>(session.mode);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     async function submit(event: FormEvent<HTMLFormElement>) { 
@@ -60,7 +76,7 @@ function Login({ session, update }: { session: Session; update: (session: Sessio
         setBusy(true);
         try {
             const signedIn = await api<Session>('login', {}, { csrf: session.csrf, body: {
-                username: values.get('username'), password: values.get('password'), mode,
+                username: values.get('username'), password: values.get('password'),
             } });
             const route = pathname.slice(1);
             const items = signedIn.user?.menu.flatMap(group => group.items) ?? [];
@@ -85,9 +101,6 @@ function Login({ session, update }: { session: Session; update: (session: Sessio
                 </label>
                 <label className="grid gap-1.5 text-sm font-medium">Password
                     <input name="password" required type="password" autoComplete="current-password" className="rbp-field px-3! py-2!" />
-                </label>
-                <label className="grid gap-1.5 text-sm font-medium">Application mode
-                    <ModeSelect mode={mode} onChange={setMode} disabled={busy} />
                 </label>
                 <button type="submit" disabled={busy} className="w-full rounded-lg bg-pfcolor px-4! py-2.5! font-semibold text-white disabled:opacity-60">
                     {busy ? 'Signing in…' : 'Sign in'}
@@ -137,6 +150,13 @@ function Navigation({ groups, current, expanded, close }: {
         {groups.map((group, index) => {
             const open = expanded && groupOpen === group.label;
             const preview = !expanded && flyout?.label === group.label ? flyout : undefined;
+            const settings = group.items.filter(item => item.section === 'Settings');
+            const renderLink = (item: MenuGroup['items'][number]) =>
+                <Link key={item.route} to={`/${item.route}`} onClick={() => { setFlyout(undefined); close(); }}
+                    className={current === item.route ? 'submenu-current' : ''}
+                    aria-current={current === item.route ? 'page' : undefined}>
+                    <Icon name={item.icon} /><span className="min-w-0 truncate">{item.label}</span>
+                </Link>;
             return <section key={group.label}
                 onPointerEnter={() => window.clearTimeout(closeTimer.current)}
                 onPointerLeave={event => {
@@ -177,11 +197,15 @@ function Navigation({ groups, current, expanded, close }: {
                         maxHeight: `min(55dvh, calc(100dvh - ${preview.top + 12}px))`,
                     } : undefined}>
                     {preview && <div className="rbp-menu-flyout-title">{group.label}</div>}
-                    {group.items.map(item => <Link key={item.route} to={`/${item.route}`} onClick={() => { setFlyout(undefined); close(); }}
-                        className={current === item.route ? 'submenu-current' : ''}
-                        aria-current={current === item.route ? 'page' : undefined}>
-                        <Icon name={item.icon} /><span className="min-w-0 truncate">{item.label}</span>
-                    </Link>)}
+                    {group.items.filter(item => !item.section).map(renderLink)}
+                    {settings.length > 0 && <details className="group/settings"
+                        open={settings.some(item => pathOf(item.route) === pathOf(current)) || undefined}>
+                        <summary className="flex cursor-pointer list-none items-center gap-2.5 rounded-md px-3! py-2! hover:bg-sky-50 [&::-webkit-details-marker]:hidden">
+                            <Icon name="bi-gear" /><span className="flex-1">Settings</span>
+                            <span className="group-open/settings:rotate-90"><Icon name="bi-chevron-right" /></span>
+                        </summary>
+                        <div className="ml-3! border-l border-slate-200 pl-1!">{settings.map(renderLink)}</div>
+                    </details>}
                 </div>
             </section>;
         })}
@@ -343,6 +367,7 @@ function Shell({ session, user, update }: { session: Session; user: User; update
     const item = menuPage(items, route, search);
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [drawerTab, setDrawerTab] = useState(0);
+    const [profileOpen, setProfileOpen] = useState(false);
     const storageKey = `rbp:starred:${user.id}`;
     const [starred, setStarred] = useState<string[]>(() => {
         try {
@@ -435,7 +460,6 @@ function Shell({ session, user, update }: { session: Session; user: User; update
             </div>
             <div className="flex shrink-0 items-center gap-2">
                 <RequisitionNotifications key={current + session.mode} />
-                {!session.kioskSession && <ModeSelect mode={session.mode} disabled={busy} onChange={mode => void mutate('mode', { mode })} />}
                 {session.mode === 'standalone' && <button type="button" aria-label="Sign out" title="Sign out" disabled={busy}
                     className="rbp-icon-button" onClick={() => void mutate('logout', {})}><Icon name="bi-box-arrow-right" /></button>}
             </div>
@@ -472,11 +496,16 @@ function Shell({ session, user, update }: { session: Session; user: User; update
                     </div>}
                 </Tabs>
             </nav>
-            <div className={`flex items-center gap-3 border-t border-slate-200 pt-3! ${drawerOpen ? 'px-3!' : 'justify-center'}`} aria-label={user.name}>
-                <span className="grid size-8 shrink-0 place-items-center rounded-full bg-sky-100 font-bold text-pfcolor">{user.name.slice(0, 1).toUpperCase()}</span>
-                {drawerOpen && <span className="truncate font-medium">{user.name}</span>}
+            <div className="border-t border-slate-200 pt-3!">
+                <button type="button" aria-label={`Show user details for ${user.name}`} title="User details" aria-haspopup="dialog"
+                    onClick={() => setProfileOpen(true)}
+                    className={`flex w-full items-center gap-3 rounded-lg text-left hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-pfcolor ${drawerOpen ? 'px-3!' : 'justify-center'}`}>
+                    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-sky-100 font-bold text-pfcolor">{user.name.slice(0, 1).toUpperCase()}</span>
+                    {drawerOpen && <span className="truncate font-medium">{user.name}</span>}
+                </button>
             </div>
         </aside>
+        {profileOpen && <UserProfile user={user} onClose={() => setProfileOpen(false)} />}
         {searchOpen && <PageSearch items={items} onClose={() => setSearchOpen(false)} />}
         <main className="rbp-main">
             <section className="rbp-feed">
@@ -521,13 +550,28 @@ function Shell({ session, user, update }: { session: Session; user: User; update
 
 function KioskApp({ session, update }: { session: Session; update: (session: Session) => void }) {
     const tab = useRbpTab();
+    const launcher = '/api/rbp-launch/index.php';
+    const attemptKey = 'rbp-admin-handoff-attempted';
+    const hasKioskContext = !!(session.kioskContext?.username && session.kioskContext?.database);
+    useEffect(() => {
+        if (tab !== 'active') return;
+        try {
+            if (session.kioskSession) {
+                sessionStorage.removeItem(attemptKey);
+            } else if (hasKioskContext && !sessionStorage.getItem(attemptKey)) {
+                sessionStorage.setItem(attemptKey, '1');
+                window.location.replace(launcher);
+            }
+        } catch {
+            // The launcher link remains available when session storage is blocked.
+        }
+    }, [tab, session.kioskSession, hasKioskContext]);
     if (tab === 'blocked') return <Notice>RBP is already open in another tab. Close that tab to continue here.</Notice>;
     if (tab === 'unavailable') return <Notice error>RBP could not check for another open tab. Enable browser storage and reload.</Notice>;
     if (tab !== 'active') return <Notice>Opening Payfactor RBP…</Notice>;
     if (session.kioskContext) {
-        const { username, database } = session.kioskContext;
-        return username && database
-            ? <Notice>Payfactor kiosk context received for {username} ({database}).</Notice>
+        return hasKioskContext
+            ? <Notice>Opening Payfactor RBP… <a className="underline" href={launcher}>Continue with Payfactor Admin</a></Notice>
             : <Notice>Open RBP from the Payfactor kiosk to load your username and database.</Notice>;
     }
     return session.user && <Shell session={session} user={session.user} update={update} />;

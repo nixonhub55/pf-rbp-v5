@@ -8,18 +8,17 @@ if (!defined('RBP_API_DISPATCH')) {
     return;
 }
 
-if (appConfig('RBP_MODE', '0') === '0') {
+if ($session['mode'] === 'integrated') {
     throw new ApiError('Open RBP from the Payfactor kiosk.', 403);
 }
 
-$signIn = static function (array $input) use ($session): void {
+$signIn = static function (array $input): void {
     $username = is_string($input['username'] ?? null) ? trim($input['username']) : '';
     $password = $input['password'] ?? '';
     if ($username === '' || strlen($username) > 100 || !is_string($password) || $password === '' || strlen($password) > 1024) {
         throw new ApiError('Enter your Payfactor username and password.', 422);
     }
 
-    $mode = appMode($input['mode'] ?? $session['mode']);
     $account = selectRows(
         'SELECT username, password, identityid, pStatus, access_locked FROM users WHERE username = ? LIMIT 1',
         [$username]
@@ -37,14 +36,13 @@ $signIn = static function (array $input) use ($session): void {
         : $account['identityid'];
     $roles = procedureRows('sp_rbpUserRoles', [11, 0, 0, 0, 0, 0, $identity]);
     $role = $roles === [] ? [] : end($roles);
-    $menu = menuForRole((int) ($role['roleId'] ?? 0));
+    $menu = menuForRole((int) ($role['roleId'] ?? 0), 'standalone');
     if ($menu === []) {
         throw new ApiError('This account does not have a recruitment role.', 403);
     }
 
     session_regenerate_id(true);
     $_SESSION = [
-        'mode' => $mode,
         'loginUsername' => $account['username'],
         'user' => [
             'id' => (string) $identity,

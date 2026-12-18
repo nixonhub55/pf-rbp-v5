@@ -22,12 +22,13 @@ export function DocumentPreview({ title, html, thumbnail = false }: { title: str
 }
 
 export function TemplateGallery({ formats, selected, onSelect, action, searchable = true }: {
-    formats: DocumentFormat[]; selected?: string; onSelect: (format: DocumentFormat) => void;
+    formats: DocumentFormat[]; selected?: string | string[]; onSelect: (format: DocumentFormat) => void;
     action?: ReactNode; searchable?: boolean;
 }) {
     const [search, setSearch] = useState('');
     const query = search.trim().toLowerCase();
     const visible = formats.filter(format => `${format.name} ${format.caption ?? ''}`.toLowerCase().includes(query));
+    const isSelected = (id: string) => Array.isArray(selected) ? selected.includes(id) : selected === id;
     return <section className="grid gap-4" aria-label="Template gallery">
         {(searchable || action) && <div className="flex flex-wrap items-center justify-between gap-3">
             {searchable && <input className="rbp-field w-full px-3! py-2! sm:max-w-xs" type="search"
@@ -36,7 +37,7 @@ export function TemplateGallery({ formats, selected, onSelect, action, searchabl
             {action}
         </div>}
         {visible.length ? <ul className="grid grid-cols-[repeat(auto-fill,7.5rem)] gap-3 sm:grid-cols-[repeat(auto-fill,10rem)]">
-            {visible.map(format => <li key={format.id} className={`relative grid content-start gap-2 rounded-lg border bg-slate-50 p-2! sm:p-3! ${selected === format.id ? 'border-pfcolor ring-2 ring-sky-100' : 'border-slate-200'}`}>
+            {visible.map(format => <li key={format.id} className={`relative grid content-start gap-2 rounded-lg border bg-slate-50 p-2! sm:p-3! ${isSelected(format.id) ? 'border-pfcolor ring-2 ring-sky-100' : 'border-slate-200'}`}>
                 <div className="relative grid h-[132px] w-[102px] place-items-center justify-self-center overflow-hidden bg-white ring-1 ring-slate-200 sm:h-44 sm:w-[136px]">
                     {format.html ? <DocumentPreview title={format.name} html={format.html} thumbnail /> : <Icon name="bi-file-earmark-text" />}
                 </div>
@@ -44,7 +45,7 @@ export function TemplateGallery({ formats, selected, onSelect, action, searchabl
                     <p className="wrap-anywhere text-xs font-semibold text-pfcolor">{format.name}</p>
                     {format.caption && <p className="text-xs text-slate-600">{format.caption}</p>}
                 </div>
-                <button type="button" aria-label={format.name} aria-pressed={selected === format.id}
+                <button type="button" aria-label={format.name} aria-pressed={isSelected(format.id)}
                     className="absolute inset-0 rounded-lg hover:bg-sky-100/15 focus-visible:ring-2 focus-visible:ring-pfcolor"
                     onClick={() => onSelect(format)} />
             </li>)}

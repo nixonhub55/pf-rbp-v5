@@ -23,11 +23,12 @@ type ApplicationProgress = Record<ApplicationStage, boolean>;
 type StageResponsibilities = Record<ApplicationStage, string[]>;
 type Detail = { candidate: Row; interviewers: string[]; profile: Row; experience: Row[]; credentials: Row[]; skills: string[];
     progress: ApplicationProgress; responsibilities: Omit<StageResponsibilities, 'interview'> };
+const isHired = (row: Row) => row.isHired === true || String(row.decName ?? '').trim().toLowerCase() === 'hired';
 
 export function CandidateDashboard({ csrf }: { csrf: string }) {
     const [department, setDepartment] = useState('');
     const [status, setStatus] = useState('');
-    const [showHired, setShowHired] = useState(false);
+    const [showHired, setShowHired] = useState<boolean>();
     const [selection, setSelection] = useState<Selection>();
     const [resume, setResume] = useState<Row>();
     const [busy, setBusy] = useState(false);
@@ -53,10 +54,9 @@ export function CandidateDashboard({ csrf }: { csrf: string }) {
     }
     if (error) return <Notice error>{error}</Notice>;
     if (!data) return <Notice>Loading candidates…</Notice>;
-    const visible = data.rows.filter(row => {
-        const hired = row.isHired === true || String(row.decName ?? '').trim().toLowerCase() === 'hired';
-        return (showHired || !hired) && (!department || row.DeptName === department) && (!status || row.decDesc === status);
-    });
+    const includeHired = showHired ?? data.rows.every(isHired);
+    const visible = data.rows.filter(row => (includeHired || !isHired(row))
+        && (!department || row.DeptName === department) && (!status || row.decDesc === status));
     const choices = (key: string) => [...new Set(data.rows.map(row => row[key]).filter((value): value is string =>
         typeof value === 'string' && value.trim() !== ''))].sort((a, b) => a.localeCompare(b));
     const open = (row: Row, tab: number) => setSelection({ row, tab });
@@ -80,11 +80,14 @@ export function CandidateDashboard({ csrf }: { csrf: string }) {
                 </SearchableSelect>
             </label>
             <label className="flex items-center gap-2 self-end py-2! text-sm font-medium">
-                <input type="checkbox" className="size-4 accent-pfcolor" checked={showHired}
+                <input type="checkbox" className="size-4 accent-pfcolor" checked={data.rows.length > 0 && includeHired}
                     onChange={event => setShowHired(event.target.checked)} />
                 Show hired applicants
             </label>
         </div>
+        {!visible.length ? <Notice>{data.rows.length
+            ? 'No applicants match the current filters.'
+            : 'No applicants are visible to your account yet.'}</Notice> :
         <Table columns={columns} rows={visible} onRowClick={row => open(row, 0)} renderCell={(key, row) => {
             if (key === 'decName') return <StageProgress row={row} />;
             if (key === 'decDesc') return <StatusBadge value={row.decDesc} />;
@@ -102,7 +105,7 @@ export function CandidateDashboard({ csrf }: { csrf: string }) {
             </button>
             {row.canResume === true && <button type="button" className={iconButton} aria-label="Resume candidate stage" title="Resume candidate stage"
                 onClick={() => { setFailure(''); setNotice(''); setResume(row); }}><Icon name="bi-play-circle" /></button>}
-        </div>} />
+        </div>} />}
         {selection && <CandidateDashboardDetail key={String(selection.row.stId)} selection={selection} onClose={() => setSelection(undefined)} />}
         {resume && <Confirm title={`Resume the stage for ${display(resume.fullName)}?`} busy={busy} error={failure}
             onCancel={() => setResume(undefined)} onSave={resumeCandidate} />}

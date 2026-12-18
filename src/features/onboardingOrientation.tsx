@@ -1,6 +1,6 @@
 import { SearchableSelect } from '../shared/SearchableSelect';
 import { useState } from 'react';
-import { api, errorMessage, type Row, useApi } from '../app/api';
+import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, Table, Tabs } from '../shared/components';
 
 type Choice = { code: string | number; name: string };
@@ -67,11 +67,11 @@ function OrientationForm({ csrf, id, onSave, data }: DetailProps & { data: Orien
         (value: string) => setFields(current => ({ ...current, [key]: value }));
     const toggle = (key: 'contacts' | 'checklist', code: string, checked: boolean) =>
         setFields(current => ({ ...current, [key]: checked ? [...current[key], code] : current[key].filter(value => value !== code) }));
-    async function save() {
+    async function save(sendApplicantEmail: boolean) {
         setBusy(true);
         try {
-            await api(endpoint, {}, { csrf, body: { id, operation, ...fields } });
-            onSave(operation === 'confirm' ? 'Start date confirmed.' : 'Orientation details saved.');
+            const result = await api<EmailResult>(endpoint, {}, { csrf, body: { id, operation, ...fields, sendApplicantEmail } });
+            onSave(withEmailWarning(operation === 'confirm' ? 'Start date confirmed.' : 'Orientation details saved.', result));
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {
@@ -113,6 +113,7 @@ function OrientationForm({ csrf, id, onSave, data }: DetailProps & { data: Orien
             <Action action="save" submit />
         </FormActions>}
         {operation && <Confirm title={operation === 'confirm' ? 'Confirm this start date?' : 'Save orientation details?'}
+            email={operation === 'confirm' ? 'Confirming will email the start date and orientation details to the applicant.' : undefined}
             onCancel={() => setOperation(undefined)} onSave={save} busy={busy} error={error} />}
     </form>;
 }
