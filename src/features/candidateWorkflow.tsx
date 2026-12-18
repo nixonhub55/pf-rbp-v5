@@ -1,6 +1,6 @@
 import { SearchableSelect } from '../shared/SearchableSelect';
 import { useState } from 'react';
-import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
+import { api, errorMessage, type Row, useApi, withEmailWarning } from '../app/api';
 import { Action, Confirm, display, FormActions, Icon, Notice, Table, Tabs } from '../shared/components';
 
 type ScreeningState = {
@@ -13,9 +13,14 @@ type Activity = ScreeningState & {
     profile?: Row | null; scorecard?: { code: string; name: string }[]; hasResult?: boolean; tracks?: Row[]; times?: { val: string; txt: string }[];
     reschedule?: boolean;
     profileCollections?: [Row[], Row[], string[]] | [];
+    previousResponses?: InterviewResponse[];
     interviewOutcome?: { complete: boolean; lastStage: boolean; interviewerCount: number } | null;
     overview?: { heat: number | null; remarks: string | null; contact: boolean }; notes?: Row[];
 };
+type InterviewResponse = { id: string; date: string; interviewer: string; note: string; strength: string; improve: string;
+    recommendation: string; scores: { code: string; criterion: string; score: number }[] };
+const profileLabels = { email: 'Email', phone: 'Phone', currentLocation: 'Current location', address: 'Address',
+    dob: 'Date of birth', gender: 'Gender', profileLink: 'Profile link', remarks: 'Profile remarks' };
 type ScreeningQuestion = { group: string; description: string; question: string; choices: string[];
     mode: 'MLPLC' | 'MLPLC2' | 'DDL' | 'FIDB'; multiple: boolean; numeric: boolean };
 type Operation = { operation: 'advance' | 'decision' | 'schedule' | 'reschedule' | 'profile' | 'screening-save' | 'screening-discard' }
@@ -100,8 +105,6 @@ function CandidateActions({ data, id, route, csrf, panel, onBack, onSaved }: Rev
     const [date, setDate] = useState(data.reschedule ? String(data.candidate.intDate ?? '').slice(0, 10) : '');
     const [time, setTime] = useState(() => data.reschedule ? String(data.times?.find(option =>
         String(option.txt) === String(data.candidate.intTime) || String(option.val) === String(data.candidate.intTime))?.val ?? '') : '');
-    const profileLabels = { email: 'Email', phone: 'Phone', currentLocation: 'Current location', address: 'Address',
-        dob: 'Date of birth', gender: 'Gender', profileLink: 'Profile link', remarks: 'Profile remarks' };
     const [profile, setProfile] = useState(() => Object.fromEntries(Object.keys(profileLabels).map(key =>
         [key, String(data.profile?.[key] ?? (key === 'gender' ? '0' : ''))])));
     const [complete, setComplete] = useState(Number(data.profile?.status ?? data.candidate.statusCode) === 1);
@@ -248,24 +251,26 @@ function CandidateActions({ data, id, route, csrf, panel, onBack, onSaved }: Rev
                 </form>}
         </Tabs>}
         {pending && <Confirm title={confirmation[pending.operation]} onCancel={() => setPending(undefined)} onSave={save}
-            email={['schedule', 'reschedule', 'advance', 'decision'].includes(pending.operation)
-                ? 'Confirming will email this update to the applicant.' : undefined}
+            email={['schedule', 'reschedule'].includes(pending.operation)
+                ? 'Confirming will email the interview date and time to the applicant.' : undefined}
             busy={busy} error={error} />}
     </>;
 }
 
 function InterviewOutcome({ data, onAdvance }: { data: Activity; onAdvance: () => void }) {
     const outcome = data.interviewOutcome!;
-    const scores = new Map<string, number>();
+    const scores = new Map<string, { name: string; score: number }>();
     const auditLabels: Record<string, string> = { feedback_forImprove: 'For improvement', feedback_strength: 'Strength', note: 'Note' };
     const audit = (data.feedback ?? []).filter(row => Object.hasOwn(auditLabels, String(row.type)));
     for (const row of data.feedback ?? []) {
         if (row.type !== 'score' || row.val === null || row.val === '' || !Number.isFinite(Number(row.val))) continue;
-        const name = display(row.name);
-        scores.set(name, (scores.get(name) ?? 0) + Number(row.val));
+        const code = String(row.code ?? '');
+        if (!code) continue;
+        const name = String(row.name || code);
+        scores.set(code, { name, score: (scores.get(code)?.score ?? 0) + Number(row.val) });
     }
-    const total = [...scores.values()].reduce((sum, score) => sum + score, 0);
-    const maximum = Math.max(5, outcome.interviewerCount * 5, ...scores.values());
+    const total = [...scores.values()].reduce((sum, entry) => sum + entry.score, 0);
+    const maximum = Math.max(5, outcome.interviewerCount * 5, ...[...scores.values()].map(entry => entry.score));
     return <section className="mb-5! grid gap-4">
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4!">
             <div>
@@ -300,7 +305,7 @@ function InterviewOutcome({ data, onAdvance }: { data: Activity; onAdvance: () =
     </section>;
 }
 
-function InterviewScoreChart({ scores, maximum }: { scores: Map<string, number>; maximum: number }) {
+function InterviewScoreChart({ scores, maximum }: { scores: Map<string, { name: string; score: number }>; maximum: number }) {
     const step = Math.ceil(maximum / 5);
     const scale = Math.ceil(maximum / step) * step;
     const ticks = Array.from({ length: scale / step + 1 }, (_, index) => index * step);
@@ -313,14 +318,15 @@ function InterviewScoreChart({ scores, maximum }: { scores: Map<string, number>;
                 </div>)}
             </div>
             <ul className="relative grid gap-2" style={{ gridTemplateColumns: `repeat(${scores.size}, minmax(0, 1fr))` }}>
-                {[...scores].map(([name, score]) => <li key={name} className="min-w-0 text-center" aria-label={`${name}: ${score}`}>
+                {[...scores].map(([code, { name, score }]) => <li key={code} className="min-w-0 text-center"
+                    aria-label={`${name === code ? code : `${name} (${code})`}: ${score}`}>
                     <div className="flex h-44 items-end justify-center" aria-hidden="true">
                         <div className="relative w-2/3 max-w-12 rounded-t-md border-x border-t border-sky-700 bg-sky-200"
                             style={{ height: `max(1px, ${score / scale * 100}%)` }}>
                             <strong className="absolute bottom-full left-1/2 mb-1! -translate-x-1/2 text-xs tabular-nums text-slate-900">{score}</strong>
                         </div>
                     </div>
-                    <p className="mt-2! break-words text-xs font-medium text-slate-700">{name}</p>
+                    <p className="mt-2! break-words text-xs font-medium text-slate-700">{name === code ? code : `${name} (${code})`}</p>
                 </li>)}
             </ul>
         </div>
@@ -454,8 +460,8 @@ function Assessment({ data, id, route, csrf, onSaved }: ReviewProps & { data: Ac
     async function save() {
         setBusy(true);
         try {
-            const result = await api<EmailResult>(endpoint, { route }, { csrf, body: { id, operation: 'assessment', scores, ...fields, recommend: Number(recommend) } });
-            onSaved(withEmailWarning('Interview assessment saved.', result));
+            await api(endpoint, { route }, { csrf, body: { id, operation: 'assessment', scores, ...fields, recommend: Number(recommend) } });
+            onSaved('Interview assessment saved.');
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {
@@ -465,10 +471,12 @@ function Assessment({ data, id, route, csrf, onSaved }: ReviewProps & { data: Ac
     return <>
         <p className="mb-4! text-sm text-slate-600">{display(data.candidate.currentStage)} · {display(data.candidate.intDate)} · {display(data.candidate.intTime)}</p>
         {data.hasResult && <Notice>An assessment has already been recorded for this interview.</Notice>}
-        <Tabs labels={['Comments', 'Feedback', 'Scorecard']} selected={tab} onSelect={setTab}>
+        <Tabs labels={['Comments', 'Feedback', 'Scorecard', 'Profile Builder', 'Previous interview responses']} selected={tab} onSelect={setTab}>
             {tab === 0 ? field('note', 'Interview notes') : tab === 1 ? <div className="grid gap-3">
                 {field('strength', 'Strengths')}{field('improve', 'Areas for improvement')}
-            </div> : <div className="grid gap-3">
+            </div> : tab === 3 ? <InterviewProfile data={data} />
+                : tab === 4 ? <PreviousInterviewResponses responses={data.previousResponses ?? []} />
+                : <div className="grid gap-3">
                 {data.scorecard?.map(item => <label className={labelClass} key={item.code}>{item.name}
                     <SearchableSelect className={fieldClass} value={scores[item.code] ?? ''} onChange={event => {
                         const value = Number(event.target.value);
@@ -485,11 +493,50 @@ function Assessment({ data, id, route, csrf, onSaved }: ReviewProps & { data: Ac
                 {!data.scorecard?.length && <Notice>No scorecard is configured for this interview.</Notice>}
             </div>}
         </Tabs>
-        <label className="mt-3! flex items-center gap-2"><input type="checkbox" checked={recommend}
+        {tab < 3 && <><label className="mt-3! flex items-center gap-2"><input type="checkbox" checked={recommend}
             onChange={event => setRecommend(event.target.checked)} />Recommend for hire</label>
         <FormActions><Action action="save" label="Save assessment" disabled={!Object.keys(scores).length}
-            onClick={() => { setError(''); setConfirm(true); }} /></FormActions>
+            onClick={() => { setError(''); setConfirm(true); }} /></FormActions></>}
         {confirm && <Confirm title="Save this interview assessment?" onCancel={() => setConfirm(false)} onSave={save}
             busy={busy} error={error} />}
     </>;
+}
+
+function InterviewProfile({ data }: { data: Activity }) {
+    const [tab, setTab] = useState(0);
+    const [experience = [], credentials = [], skills = []] = data.profileCollections ?? [];
+    if (!Object.keys(data.profile ?? {}).length && !experience.length && !credentials.length && !skills.length) {
+        return <Notice>No candidate profile has been recorded.</Notice>;
+    }
+    return <Tabs label="Candidate profile" labels={['Personal information', 'Work experience', 'Licenses & certificates', 'Skills']}
+        selected={tab} onSelect={setTab}>
+        {tab === 0 ? <dl className="grid gap-3 sm:grid-cols-2">
+            {Object.entries(profileLabels).map(([key, label]) => <div key={key}>
+                <dt className="text-sm text-slate-600">{label}</dt>
+                <dd className="whitespace-pre-wrap break-words">{display(data.profile?.[key])}</dd>
+            </div>)}
+        </dl> : tab === 1 ? <Table columns={{ company: 'Company', position: 'Position', responsibilities: 'Responsibilities',
+            from: 'From', to: 'To' }} rows={experience} />
+            : tab === 2 ? <Table columns={{ title: 'Title', org: 'Issuing organization',
+                dateEarned: 'Date earned', dateExpiry: 'Expiry date' }} rows={credentials} />
+                : <Table columns={{ skill: 'Skill' }} rows={skills.map(skill => ({ skill }))} />}
+    </Tabs>;
+}
+
+function PreviousInterviewResponses({ responses }: { responses: InterviewResponse[] }) {
+    if (!responses.length) return <Notice>No previous interview responses have been recorded.</Notice>;
+    return <div className="grid gap-4">{responses.map(response => <section key={response.id}
+        className="grid gap-3 rounded-xl border border-slate-200 p-4!">
+        <header>
+            <h3 className="font-semibold">{display(response.interviewer)}</h3>
+            <p className="text-sm text-slate-600">{display(response.date)}</p>
+        </header>
+        <dl className="grid gap-3 sm:grid-cols-2">
+            {Object.entries({ Notes: response.note, Strengths: response.strength,
+                'Areas for improvement': response.improve, 'Recommended for hire': response.recommendation }).map(([label, value]) =>
+                <div key={label}><dt className="text-sm text-slate-600">{label}</dt>
+                    <dd className="whitespace-pre-wrap break-words">{display(value)}</dd></div>)}
+        </dl>
+        {!!response.scores.length && <Table columns={{ code: 'Code', criterion: 'Criterion', score: 'Score' }} rows={response.scores} />}
+    </section>)}</div>;
 }

@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-require_once __DIR__ . '/../recruitment-mail.php';
 
 require_once __DIR__ . '/../requisition/state.php';
 
@@ -173,9 +172,9 @@ function onboardingHandover(string $route, string $method, array $query, array $
     $assignedSpecialists = [];
     $offers = handoverOffers($preOnboarding ? 10 : 13, $user);
     foreach ($offers as $id => $row) {
-        $assignedSpecialists[$id] = $preOnboarding && !empty($row['isAssignedDocumentSpecialist']);
-        $candidates[$id] = ['canEdit' => ($preOnboarding && ($assignedSpecialists[$id]
-            || isRecordAuthor($user, $row['createdBy'] ?? null)))
+        $assignedSpecialists[$id] = !empty($row['isAssignedDocumentSpecialist']);
+        $candidates[$id] = ['canEdit' => $assignedSpecialists[$id]
+            || isRecordAuthor($user, $row['createdBy'] ?? null)
             || canEditDepartment($user, candidateDepartment($row, $actor))] + array_intersect_key($row,
             array_flip(['stId', 'fullname', 'jobTitle', 'source', 'recruiter', 'offPckgResponseCode']));
     }
@@ -194,11 +193,12 @@ function onboardingHandover(string $route, string $method, array $query, array $
     if (!is_string($id) || !isset($candidates[$id])) {
         throw new ApiError('This candidate is no longer in the handover queue.', 404);
     }
-    if (!$candidates[$id]['canEdit']) {
-        throw new ApiError('Only members of this department can make changes.', 403);
+    $canEdit = $candidates[$id]['canEdit'];
+    if ($method !== 'GET' && !$canEdit) {
+        throw new ApiError('You do not have permission to update this onboarding checklist.', 403);
     }
     if ($method === 'GET' && ($query['view'] ?? '') === 'welcome-package') {
-        if ($preOnboarding) {
+        if ($preOnboarding || !$canEdit) {
             throw new ApiError('Welcome packages are available from the onboarding overview.', 403);
         }
         return ['templates' => onboardingWelcomeTemplates($id, $candidates[$id],
@@ -227,7 +227,7 @@ function onboardingHandover(string $route, string $method, array $query, array $
             $readyBlockedReason = $filledReason;
         }
         return ['candidate' => $candidates[$id], 'name' => $checklist['name'] ?? '', 'groups' => $groups,
-            'editable' => $preOnboarding, 'canCompleteHrTasks' => $assignedSpecialists[$id],
+            'editable' => $preOnboarding && $canEdit, 'canCompleteHrTasks' => $preOnboarding && $assignedSpecialists[$id],
             'readyBlockedReason' => $readyBlockedReason];
     }
     if ($groups === []) {
@@ -241,27 +241,24 @@ function onboardingHandover(string $route, string $method, array $query, array $
         if ($requestGroup === null) {
             throw new ApiError('The candidate’s requisition is unavailable.', 409);
         }
-        $result = withRequisitionStateLock($requestGroup, false, static function () use ($requestGroup, $filledReason, $id, $actor): array {
+        return withRequisitionStateLock($requestGroup, false, static function () use ($requestGroup, $filledReason, $id, $actor): array {
             if (selectRows("SELECT 1 FROM candidateMovement WHERE stId = ? AND decisionCode = 'HIRED' AND status = 1 LIMIT 1", [$id]) !== []) {
-                return ['changed' => false];
+                return ['saved' => true];
             }
             if (requisitionIsFilled(requisitionHiringCounts([$requestGroup])[$requestGroup] ?? null)) {
                 throw new ApiError($filledReason, 409);
             }
             procedureRows('sp_candidateMovement', [10, 0, $id, 0, 0, 0, 0, 0, $actor], true);
-            return ['changed' => true];
+            return ['saved' => true];
         });
-        return $result['changed'] ? recruitmentApplicantUpdate($input, $id, 'You are ready for your first day',
-            'Your onboarding preparation is complete. Please follow the start date and orientation instructions from your recruitment team.')
-            : ['saved' => true];
+
     }
     if (!$preOnboarding) {
         throw new ApiError('This checklist is read-only.', 403);
     }
     if ($operation === 'ready') {
         procedureRows('sp_candidateMovement', [1, 0, $id, 'ONBRD', 'N/A', 0, 0, 0, $actor], true);
-        return recruitmentApplicantUpdate($input, $id, 'Your onboarding is underway',
-            'The recruitment team has started preparing your onboarding. We will be in touch with your start date and orientation details.');
+        return ['saved' => true];
     }
     $code = $input['code'] ?? null;
     $name = $input['name'] ?? null;

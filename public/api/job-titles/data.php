@@ -19,10 +19,12 @@ function jobTitleForm(array $query, array $user): array
     if ($code !== '' && $mappings === []) {
         throw new ApiError('This job title is no longer available.', 404);
     }
-    foreach ($mappings as $mapping) {
-        requireRecordAuthor($user, $mapping['createdBy']);
+    $canEdit = true;
+    foreach ($mappings as &$mapping) {
+        $canEdit = $canEdit && isRecordAuthor($user, $mapping['createdBy']);
+        unset($mapping['createdBy']);
     }
-    return ['references' => $references, 'mappings' => $mappings];
+    return ['references' => $references, 'mappings' => $mappings, 'canEdit' => $canEdit];
 }
 
 function jobTitleValues(mixed $input, array $fields): array

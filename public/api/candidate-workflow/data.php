@@ -79,7 +79,7 @@ function candidateWorkflow(string $route, string $method, array $query, array $i
     $ratings = !$interview && $row['decisionCode'] === 'CE_APPROVE'
         ? procedureRows('sp_candidateRatingsMaster', [0, 0, $id, 0, 0, 0, $actor]) : [];
     if ($method === 'GET') {
-        $feedback = $interview ? procedureRows('sp_interviewerResultMaster', [10, 0, $row['id'], 0, 0, 0]) : [];
+        $feedback = $interview ? interviewAssessmentResults((string) $row['id']) : [];
         $overview = $interview ? [] : (procedureRows('sp_candidateOverView', [0, 0, $id, 0, 0, 0, $actor])[0] ?? []);
         $contact = $interview ? [] : procedureRows('sp_commLogsMaster', [0, 0, $id, 0, 0, 0, 0]);
         return ['candidate' => $candidate, 'canAdvance' => $canAdvance,
@@ -104,15 +104,12 @@ function candidateWorkflow(string $route, string $method, array $query, array $i
                 array_flip(['email', 'phone', 'currentLocation', 'address', 'dob', 'gender', 'profileLink', 'remarks', 'status'])) : null,
             'ratings' => array_map(static fn (array $item): array => array_intersect_key($item, ['code' => true, 'name' => true, 'rate' => true]), $ratings),
             'feedback' => array_map(static fn (array $entry): array => array_intersect_key($entry,
-                array_flip(['type', 'name', 'val', 'interviewer', 'system_date'])), $feedback)]
+                array_flip(['type', 'code', 'name', 'val', 'interviewer', 'system_date'])), $feedback)]
             + ($interview ? [] : applicationScreeningState($id));
     }
     if ($operation === 'advance' && $canAdvance) {
         procedureRows('sp_interviewerResultMaster', [5, $id, 0, 0, 1, $actor], true);
-        return recruitmentMailResult(['saved' => true], static fn (): array => array_merge(
-            recruitmentPendingInterviewMail($id, 'A candidate has moved to your interview stage.'),
-            recruitmentApplicantMail($input, $id, 'Your next interview stage',
-                'Your application has moved to the next interview stage. The recruitment team will be in touch with further details.')));
+        return ['saved' => true];
     }
     if ($operation === 'rating') {
         $code = $input['code'] ?? null;
@@ -136,25 +133,40 @@ function candidateWorkflow(string $route, string $method, array $query, array $i
                 throw new ApiError('Select a rationale for this decision.', 422);
             }
             procedureRows('sp_candidateMovement', [1, 0, $id, $code, $options === [] ? 0 : $rationale, 0, $remarks, 0, $actor], true);
-            $message = match (true) {
-                str_ends_with($code, '_REJECT') => 'Thank you for your interest. We will not be moving forward with your application at this time.',
-                str_ends_with($code, '_HOLD') => 'Your application is still under review. The recruitment team will be in touch when there is an update.',
-                default => 'Your application has progressed. The recruitment team will be in touch about the next steps.',
-            };
-            return recruitmentMailResult(['saved' => true], static function () use ($input, $id, $code, $interview, $message): array {
-                $internal = match ($code) {
-                    'SS_APPROVE' => recruitmentApplicationOwnersMail($id, 'Candidate awaiting interview scheduling',
-                        "Screening is complete for application $id. Open Interview Scheduling in Payfactor to schedule the interview."),
-                    'IA_APPROVE' => recruitmentApplicationOwnersMail($id, 'Offer package pending',
-                        "The interview outcome for application $id was approved. Open Offer Package Builder in Payfactor to prepare the offer."),
-                    default => [],
-                };
-                return array_merge($internal, recruitmentApplicantMail($input, $id,
-                    $interview ? 'Interview outcome update' : 'Application status update', $message));
-            });
+            return ['saved' => true];
         }
     }
     throw new ApiError('This decision is unavailable at the current stage.', 422);
+}
+
+function interviewAssessmentResults(string $interviewId): array
+{
+    $feedback = procedureRows('sp_interviewerResultMaster', [10, 0, $interviewId, 0, 0, 0]);
+    $criteria = array_column(array_filter($feedback, static fn (array $row): bool => $row['type'] === 'score'), 'name', 'code');
+    $audit = array_values(array_filter($feedback, static fn (array $row): bool => $row['type'] !== 'score'));
+    $submissions = selectRows("SELECT result.createdBy, result.system_date, result.jsonResult,
+        (SELECT CONCAT_WS(' ', firstName, middleName, lastName) FROM identity
+         WHERE identityId = result.createdBy ORDER BY code LIMIT 1) AS interviewer
+        FROM interviewerResultMaster result WHERE result.imId = ? ORDER BY result.id DESC", [$interviewId]);
+    $scores = [];
+    foreach ($submissions as $submission) {
+        $assessment = json_decode((string) $submission['jsonResult'], true);
+        $scorecard = $assessment[0]['scoreCard'] ?? [];
+        foreach (is_array($scorecard) ? $scorecard : [] as $criterion) {
+            $code = $criterion['code'] ?? null;
+            $value = $criterion['score'] ?? null;
+            if ((!is_string($code) && !is_int($code)) || (string) $code === '' || !is_numeric($value)) {
+                continue;
+            }
+            $key = json_encode([(string) $submission['createdBy'], (string) $code], JSON_THROW_ON_ERROR);
+            $scores[$key] ??= ['type' => 'score', 'code' => (string) $code,
+                'name' => ($criteria[$code] ?? '') ?: (string) $code, 'val' => $value,
+                'interviewer' => $submission['interviewer'], 'system_date' => $submission['system_date']];
+        }
+    }
+    $scores = array_values($scores);
+    usort($scores, static fn (array $left, array $right): int => strcmp($left['code'], $right['code']));
+    return [...$audit, ...$scores];
 }
 
 function screeningResponses(string $html): array
@@ -467,9 +479,17 @@ function candidateAssessment(string $method, array $query, array $input, array $
     }
     $scorecard = json_decode($detail['scArray'] ?? '[]', true) ?: [];
     if ($method === 'GET') {
+        $profile = procedureRows('sp_candidateProfileInfo', [0, $id, ...array_fill(0, 14, 0)])[0] ?? [];
         return ['candidate' => array_intersect_key($row, $safe), 'scorecard' => array_map(static fn (array $item): array =>
             array_intersect_key($item, ['code' => true, 'name' => true]), $scorecard),
-            'hasResult' => (bool) ($detail['hasResult'] ?? false)];
+            'hasResult' => (bool) ($detail['hasResult'] ?? false),
+            'profile' => (object) array_intersect_key($profile, array_flip(['email', 'phone', 'currentLocation',
+                'address', 'dob', 'gender', 'profileLink', 'remarks'])),
+            'profileCollections' => array_map(static function (string $key) use ($profile): array {
+                $items = json_decode($profile[$key] ?? '[]', true);
+                return is_array($items) ? array_values(array_filter($items, $key === 'skills' ? 'is_string' : 'is_array')) : [];
+            }, ['workExp', 'licensAndCert', 'skills']),
+            'previousResponses' => previousInterviewResponses($id, (string) $detail['id'])];
     }
     $scores = $input['scores'] ?? null;
     $recommend = $input['recommend'] ?? null;
@@ -490,7 +510,37 @@ function candidateAssessment(string $method, array $query, array $input, array $
     $result = [['note' => $note, 'feedback' => ['strength' => $strength, 'forImprove' => $improve],
         'scoreCard' => $scoreRows, 'foreHire' => $recommend]];
     procedureRows('sp_interviewerResultMaster', [1, $id, $detail['id'], json_encode($result, JSON_THROW_ON_ERROR), 1, $actor], true);
-    return recruitmentMailResult(['saved' => true], static fn (): array =>
-        recruitmentStaffMail([$detail['recruiter'] ?? '', $detail['hiringManager'] ?? ''], 'Interview response recorded',
-            "An interviewer submitted an assessment for application $id. Open Payfactor to review its current status."));
+    return ['saved' => true];
+}
+
+function previousInterviewResponses(string $candidate, string $interview): array
+{
+    $rows = selectRows("SELECT result.id, result.system_date, result.jsonResult,
+        COALESCE((SELECT CONCAT_WS(' ', firstName, NULLIF(middleName, ''), lastName) FROM identity
+         WHERE identityId = result.createdBy ORDER BY code LIMIT 1), result.createdBy) AS interviewer
+        FROM interviewerResultMaster result JOIN interviewMaster interview ON interview.id = result.imId
+        WHERE interview.stId = ? AND (result.imId < ? OR (result.imId = ? AND result.status = 1))
+        ORDER BY result.id DESC", [$candidate, $interview, $interview]);
+    $criteria = array_column(selectRows('SELECT code, MIN(name) AS name FROM scoreCardMaster GROUP BY code'), 'name', 'code');
+    $responses = [];
+    foreach ($rows as $row) {
+        $saved = json_decode((string) $row['jsonResult'], true)[0] ?? null;
+        if (!is_array($saved)) {
+            continue;
+        }
+        $scores = [];
+        $scorecard = $saved['scoreCard'] ?? [];
+        foreach (is_array($scorecard) ? $scorecard : [] as $score) {
+            $code = $score['code'] ?? null;
+            if ((is_string($code) || is_int($code)) && (string) $code !== '' && is_numeric($score['score'] ?? null)) {
+                $scores[$code] = ['code' => (string) $code, 'criterion' => ($criteria[$code] ?? '') ?: (string) $code,
+                    'score' => (int) $score['score']];
+            }
+        }
+        $responses[] = ['id' => (string) $row['id'], 'date' => $row['system_date'], 'interviewer' => $row['interviewer'],
+            'note' => (string) ($saved['note'] ?? ''), 'strength' => (string) ($saved['feedback']['strength'] ?? ''),
+            'improve' => (string) ($saved['feedback']['forImprove'] ?? ''), 'scores' => array_values($scores),
+            'recommendation' => match ((string) ($saved['foreHire'] ?? '')) { '1' => 'Yes', '0' => 'No', default => '' }];
+    }
+    return $responses;
 }

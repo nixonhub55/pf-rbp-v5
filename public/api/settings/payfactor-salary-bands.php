@@ -5,19 +5,19 @@ declare(strict_types=1);
 const VALID_PAYFACTOR_SALARY_BAND = 'band.status = 1 AND band.min > 0
     AND band.mid >= band.min AND band.max >= band.mid';
 
-function payfactorSalaryBands(string $department): array
+function payfactorSalaryBands(): array
 {
     $valid = VALID_PAYFACTOR_SALARY_BAND;
-    $rows = selectRows("SELECT p.positionCode, MAX(p.positionName) AS positionName,
+    $rows = selectRows("SELECT p.positionCode, p.departmentCode, MAX(p.positionName) AS positionName,
         MAX(p.departmentName) AS departmentName, mapping.bandId,
         band.code AS bandCode, band.name AS bandName, band.min, band.mid, band.max
         FROM vw_rbp_pf_position_mapping p
         LEFT JOIN rbpPayfactorPositionSalaryBand mapping
           ON mapping.positionCode = p.positionCode AND mapping.departmentCode = p.departmentCode
         LEFT JOIN bandMaster band ON band.id = mapping.bandId AND $valid
-        WHERE p.departmentCode = ? AND NULLIF(TRIM(p.positionCode), '') IS NOT NULL
-        GROUP BY p.positionCode, mapping.bandId, band.code, band.name, band.min, band.mid, band.max
-        ORDER BY positionName, p.positionCode", [$department]);
+        WHERE TRIM(p.departmentCode) NOT IN ('', '0') AND NULLIF(TRIM(p.positionCode), '') IS NOT NULL
+        GROUP BY p.positionCode, p.departmentCode, mapping.bandId, band.code, band.name, band.min, band.mid, band.max
+        ORDER BY positionName, p.positionCode, p.departmentCode");
     $bands = selectRows("SELECT band.id, band.code, band.name, band.min, band.mid, band.max
         FROM bandMaster band WHERE $valid ORDER BY band.min, band.code");
     return ['rows' => $rows, 'bands' => $bands];
@@ -32,9 +32,13 @@ function payfactorRequisitionSalaryBand(string $position, string $department): ?
         WHERE mapping.positionCode = ? AND mapping.departmentCode = ?", [$position, $department])[0] ?? null;
 }
 
-function savePayfactorSalaryBand(array $input, string $department): array
+function savePayfactorSalaryBand(array $input): array
 {
     $code = settingText($input, 'positionCode', 20, true);
+    $department = settingText($input, 'departmentCode', 30, true);
+    if ($department === '0') {
+        throw new ApiError('Select a Payfactor position with a department.', 422);
+    }
     $bandId = filter_var($input['bandId'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     if ($bandId === false) {
         throw new ApiError('Select a salary band from the Standalone catalog.', 422);
@@ -48,10 +52,11 @@ function savePayfactorSalaryBand(array $input, string $department): array
     $db->beginTransaction();
     try {
         // Serialize mappings for this position, including the first assignment.
-        $positions = selectRows('SELECT positionCode FROM position WHERE positionCode = ? FOR UPDATE', [$code]);
+        $positions = selectRows('SELECT positionCode FROM position WHERE positionCode = ? AND positionDepartmentLink = ?
+            FOR UPDATE', [$code, $department]);
         if ($positions === [] || !selectRows('SELECT 1 FROM vw_rbp_pf_position_mapping
             WHERE positionCode = ? AND departmentCode = ? LIMIT 1', [$code, $department])) {
-            throw new ApiError('Payfactor position not found in your department.', 404);
+            throw new ApiError('Payfactor position not found in the selected department.', 404);
         }
         if (count($positions) !== 1) {
             throw new ApiError('This position code matches multiple Payfactor records.', 409);

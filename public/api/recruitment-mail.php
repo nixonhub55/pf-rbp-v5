@@ -32,14 +32,6 @@ function recruitmentApplicantMail(array $input, string $id, string $subject, str
     return [[trim((string) ($profile[0]['email'] ?? '')), $subject, $message]];
 }
 
-function recruitmentApplicationOwnersMail(string $id, string $subject, string $message): array
-{
-    $request = selectRows('SELECT request.createdBy, request.hrCode FROM sourcingTrackerMaster AS candidate
-        JOIN jobRequestMaster AS request ON request.id = candidate.jobReqId WHERE candidate.id = ?', [$id])[0] ?? [];
-    return array_merge(recruitmentStaffMail([$request['createdBy'] ?? ''], $subject, $message),
-        recruitmentStaffMail([$request['hrCode'] ?? ''], $subject, $message, true));
-}
-
 // Call after the workflow action succeeds. A mail failure must not invite a second workflow submission.
 function recruitmentMailResult(array $result, callable $prepare): array
 {
@@ -72,10 +64,4 @@ function recruitmentMailResult(array $result, callable $prepare): array
         $result['emailWarning'] = 'Email notifications could not be sent. Check the company mail settings.';
     }
     return $result;
-}
-
-function recruitmentApplicantUpdate(array $input, string $id, string $subject, string $body): array
-{
-    return recruitmentMailResult(['saved' => true], static fn (): array =>
-        recruitmentApplicantMail($input, $id, $subject, $body));
 }

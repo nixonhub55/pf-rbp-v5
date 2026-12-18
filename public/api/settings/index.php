@@ -17,7 +17,7 @@ $route = authorizedRoute($user);
 if ($route === 'setupPayfactorSalaryBands') {
     require __DIR__ . '/payfactor-salary-bands.php';
     session_write_close();
-    $department = payfactorSalaryDepartment($user['id']);
-    respond($method === 'GET' ? payfactorSalaryBands($department) : savePayfactorSalaryBand($input, $department));
+    requirePayfactorSalaryAccess($user['id']);
+    respond($method === 'GET' ? payfactorSalaryBands() : savePayfactorSalaryBand($input));
 }
 respond(settings($route, $session['mode'], $user, $method, $input));

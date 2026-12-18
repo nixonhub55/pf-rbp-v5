@@ -8,13 +8,14 @@ const columns = { positionCode: 'Code', positionName: 'Position', departmentName
     bandName: 'Salary band', min: 'Minimum', mid: 'Midpoint', max: 'Maximum' };
 const currency = new Intl.NumberFormat();
 type Band = { id: number; code: string; name: string; min: number; mid: number; max: number };
+const positionKey = (row: Row) => JSON.stringify([row.positionCode, row.departmentCode]);
 
 export function PayfactorSalaryBands({ csrf }: { csrf: string }) {
     const [revision, setRevision] = useState(0);
-    const [editing, setEditing] = useState<{ positionCode?: string }>();
+    const [editing, setEditing] = useState<{ positionKey?: string }>();
     const [message, setMessage] = useState('');
     const { data, error } = useApi<{ rows: Row[]; bands: Band[] }>('settings', query, revision);
-    if (data && editing) return <SalaryBandForm initialPosition={editing.positionCode} rows={data.rows} bands={data.bands}
+    if (data && editing) return <SalaryBandForm initialPosition={editing.positionKey} rows={data.rows} bands={data.bands}
         csrf={csrf} onBack={() => setEditing(undefined)} onSaved={name => {
             setMessage(`Salary band mapped to ${name}.`);
             setEditing(undefined);
@@ -24,14 +25,14 @@ export function PayfactorSalaryBands({ csrf }: { csrf: string }) {
         {message && <Notice>{message}</Notice>}
         {error ? <Notice error>{error}</Notice> : data ? <Table columns={columns} rows={data.rows}
             summary="Position salary bands" action={<Action action="add" label="Map Position Salary Band"
-                disabled={!data.rows.length} onClick={() => { setMessage(''); setEditing({}); }} />}
+                onClick={() => { setMessage(''); setEditing({}); }} />}
             renderCell={(key, row) => {
                 if (key === 'bandName') return row.bandName ? `${display(row.bandCode)} · ${display(row.bandName)}` : 'No salary band';
                 if (key === 'min' || key === 'mid' || key === 'max') return row[key] == null ? '—' : currency.format(Number(row[key]));
             }}
             rowAction={row => <Action action="edit" onClick={() => {
                 setMessage('');
-                setEditing({ positionCode: String(row.positionCode) });
+                setEditing({ positionKey: positionKey(row) });
             }} />} /> : <Notice>Loading salary bands…</Notice>}
     </>;
 }
@@ -45,7 +46,7 @@ function SalaryBandForm({ initialPosition, rows, bands, csrf, onBack, onSaved }:
     const [confirm, setConfirm] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const target = rows.find(row => row.positionCode === position);
+    const target = rows.find(row => positionKey(row) === position);
     const previousBandId = target?.bandId == null ? null : String(target.bandId);
     const band = bands.find(option => String(option.id) === bandId);
     const canSave = !!target && !!band && bandId !== previousBandId;
@@ -58,7 +59,7 @@ function SalaryBandForm({ initialPosition, rows, bands, csrf, onBack, onSaved }:
         setError('');
         try {
             await api('settings', query, { csrf, body: {
-                mode: 'integrated', positionCode: target.positionCode, bandId, previousBandId,
+                mode: 'integrated', positionCode: target.positionCode, departmentCode: target.departmentCode, bandId, previousBandId,
             } });
             onSaved(name);
         } catch (failure) {
@@ -85,8 +86,8 @@ function SalaryBandForm({ initialPosition, rows, bands, csrf, onBack, onSaved }:
                         setBandId('');
                     }}>
                     <option value="">Select position</option>
-                    {rows.map(row => <option key={String(row.positionCode)} value={String(row.positionCode)}>
-                        {display(row.positionName)} ({display(row.positionCode)})
+                    {rows.map(row => <option key={positionKey(row)} value={positionKey(row)}>
+                        {display(row.positionName)} ({display(row.positionCode)}) · {display(row.departmentName ?? row.departmentCode)}
                     </option>)}
                 </SearchableSelect>
             </div>
@@ -104,6 +105,7 @@ function SalaryBandForm({ initialPosition, rows, bands, csrf, onBack, onSaved }:
             {target && <p className="text-sm text-slate-600">Current salary band{' '}
                 {target.bandName ? `${display(target.bandCode)} · ${display(target.bandName)}` : '—'}</p>}
             {!bands.length && <Notice>No active salary bands are available in the Standalone catalog.</Notice>}
+            {!rows.length && <Notice>No Payfactor positions are mapped to a department.</Notice>}
             {band && bandId === previousBandId && <Notice>This salary band is already mapped to the selected position.</Notice>}
             <FormActions>
                 <Action action="cancel" onClick={onBack} />

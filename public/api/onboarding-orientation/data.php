@@ -2,14 +2,17 @@
 
 declare(strict_types=1);
 
-require_once __DIR__ . '/../recruitment-mail.php';
+require_once __DIR__ . '/../onboarding-handover/data.php';
 
 function onboardingOrientation(string $method, array $query, array $input, array $user): array
 {
     $actor = $user['id'];
     $candidates = [];
-    foreach (procedureRows('sp_offerPackageMaster', [13, ...array_fill(0, 13, 0), $actor]) as $row) {
-        $candidates[$row['stId']] ??= ['canEdit' => canEditDepartment($user, candidateDepartment($row, $actor))] + array_intersect_key($row, array_flip(['stId', 'fullname', 'jobTitle', 'isStarted']));
+    foreach (onboardingOfferRows(13, $user) as $row) {
+        $candidates[$row['stId']] ??= ['canEdit' => !empty($row['isAssignedDocumentSpecialist'])
+            || isRecordAuthor($user, $row['createdBy'] ?? null)
+            || canEditDepartment($user, candidateDepartment($row, $actor))]
+            + array_intersect_key($row, array_flip(['stId', 'fullname', 'jobTitle', 'isStarted']));
     }
     if ($method === 'GET' && !isset($query['id'])) {
         return ['candidates' => array_values($candidates)];
@@ -18,8 +21,8 @@ function onboardingOrientation(string $method, array $query, array $input, array
     if (!is_string($id) || !isset($candidates[$id])) {
         throw new ApiError('This candidate is no longer in the orientation queue.', 404);
     }
-    if (!$candidates[$id]['canEdit']) {
-        throw new ApiError('Only members of this department can make changes.', 403);
+    if ($method !== 'GET' && !$candidates[$id]['canEdit']) {
+        throw new ApiError('Only the offer creator, assigned document specialist, or members of the hiring department can make changes.', 403);
     }
     $details = procedureRows('sp_startDateAndOrientation', [0, 0, $id, 0, 0, 0, 0, 0, 0, 0, 0, $actor])[0] ?? [];
     $times = procedureRows('sp_time_picker', [0]);
@@ -69,10 +72,5 @@ function onboardingOrientation(string $method, array $query, array $input, array
     }
     procedureRows('sp_startDateAndOrientation', [$mode, 0, $id, $start, $time, $probation, $type, $choices['checklist'],
         $choices['contacts'], $mode === 5 ? 1 : 0, 1, $actor], true);
-    if ($mode !== 5) {
-        return ['saved' => true];
-    }
-    $label = array_column($times, 'txt', 'val')[$time] ?? $time;
-    return recruitmentApplicantUpdate($input, $id, 'Your start date and orientation',
-        "Your start date is confirmed for $start at $label. Orientation is $type. Contact your recruitment team for joining instructions.");
+    return ['saved' => true];
 }

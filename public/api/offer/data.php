@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../onboarding-handover/data.php';
-require_once __DIR__ . '/../recruitment-mail.php';
 
 function recruitmentOffer(string $phase, string $method, array $query, array $input, array $user): array
 {
@@ -90,9 +89,7 @@ function recruitmentOffer(string $phase, string $method, array $query, array $in
                         throw new ApiError('Enter the counteroffer document content.', 422);
                     }
                     procedureRows('sp_counterOfferMaster', [1, 0, $id, $html, $remarks, 1, $actor], true);
-                    return recruitmentMailResult(['saved' => true], static fn (): array =>
-                        recruitmentStaffMail([$details[0]['createdBy'] ?? ''], 'Offer counteroffer submitted',
-                            "An approver submitted a counteroffer for application $id. Open Offer Log & Outcome in Payfactor to review it."));
+                    return ['saved' => true];
                 }
             }
             throw new ApiError('This counteroffer template is unavailable.', 422);
@@ -100,12 +97,7 @@ function recruitmentOffer(string $phase, string $method, array $query, array $in
         procedureRows('sp_approvalApproversOfferResponse', [1, 0, $id, $response, '', 1, $actor], true);
         $readyForOutcome = $response === 1 && array_filter($details, static fn (array $row): bool =>
             (string) ($row['responseCode'] ?? '') !== '1' && !$awaitsDecision($row)) === [];
-        $decision = $response === 1 ? 'approved' : 'rejected';
-        $message = $readyForOutcome
-            ? "Approval is complete for application $id. Open Offer Log & Outcome in Payfactor to record the applicant’s response when available."
-            : "An approver $decision the offer for application $id. Open Payfactor to review its current status.";
-        return recruitmentMailResult(['saved' => true, 'readyForOutcome' => $readyForOutcome], static fn (): array =>
-            recruitmentStaffMail([$details[0]['createdBy'] ?? ''], 'Offer approval response', $message));
+        return ['saved' => true, 'readyForOutcome' => $readyForOutcome];
     }
     if ($method === 'POST' && ($input['operation'] ?? '') === 'decline-counteroffers') {
         $readyForOutcome = declinePendingCounteroffers($id, $details);
@@ -175,12 +167,7 @@ function recruitmentOffer(string $phase, string $method, array $query, array $in
         'attachSignedCopy' => (int) ($response === 1 && $attachment !== ''), 'file' => $attachment];
     procedureRows('sp_offerPackageResponse', [1, 0, $id, $response, $remarks,
         json_encode($attachments, JSON_THROW_ON_ERROR), 1, $actor], true);
-    $outcome = $response === 1 ? 'accepted' : 'declined';
-    return recruitmentMailResult(['saved' => true], static fn (): array => array_merge(
-        recruitmentStaffMail([$details[0]['createdBy'] ?? ''], 'Offer response recorded',
-            "The offer for application $id was recorded as $outcome. Open Payfactor for details."),
-        recruitmentApplicantMail($input, $id, 'Your response to the job offer',
-            "Thank you for your response. We recorded the offer for your application as $outcome. Contact your recruitment team if you have any questions.")));
+    return ['saved' => true];
 }
 
 function declinePendingCounteroffers(string $id, array $details): bool
@@ -294,9 +281,5 @@ function recruitmentOfferBuild(string $method, array $input, array $candidate, s
     }
     procedureRows('sp_offerPackageMaster', [1, 0, $id, $version, $input['basePay'], $input['allowance'], $input['commission'],
         json_encode(array_values(array_unique($benefits)), JSON_THROW_ON_ERROR), $start, $pay, 'php', $route, $remarks, 1, $actor], true);
-    return recruitmentMailResult(['saved' => true], static function () use ($route, $id): array {
-        $approvers = selectRows('SELECT DISTINCT identityCode FROM approvalApproversOffer WHERE approvalCode = ?', [$route]);
-        return recruitmentStaffMail(array_column($approvers, 'identityCode'), 'Offer approval requested',
-            "An offer for application $id was submitted for approval. Open Offer Approval in Payfactor to review it.", true);
-    });
+    return ['saved' => true];
 }

@@ -92,7 +92,7 @@ export function Confirm({ title, warning, email, onCancel, onSave, busy, error }
                     <input type="checkbox" checked={sendEmail} disabled={busy}
                         aria-describedby={sendEmail ? emailDescription : undefined}
                         onChange={event => setSendEmail(event.target.checked)} />
-                    Send email
+                    Email the applicant
                 </label>
                 {sendEmail && <p id={emailDescription} className="rounded-md border border-blue-200 bg-blue-50 p-3! text-blue-950">{email}</p>}
             </div>}

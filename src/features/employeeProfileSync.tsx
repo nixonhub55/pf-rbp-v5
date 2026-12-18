@@ -24,7 +24,9 @@ export function EmployeeProfileSync({ csrf }: { csrf: string }) {
     return <>
         {notice && <Notice>{notice}</Notice>}
         <Table columns={{ fullname: 'Candidate', jobTitle: 'Position', isStarted: 'Started' }} rows={data.candidates}
-            rowAction={row => <Action disabled={row.canEdit !== true} action="save" label="Review profile" onClick={() => { setNotice(''); setId(String(row.stId)); }} />} />
+            rowAction={row => <Action action={row.canEdit === true ? 'save' : 'view'}
+                label={row.canEdit === true ? 'Review profile' : 'View profile'}
+                onClick={() => { setNotice(''); setId(String(row.stId)); }} />} />
     </>;
 }
 
@@ -59,7 +61,10 @@ function ProfileDetail({ csrf, id, onBack, onSync }: { csrf: string; id: string;
             <h2 className="font-semibold text-pfcolor">{data ? display(data.candidate.fullname) : 'Employee profile'}</h2>
             <Action action="back" onClick={onBack} />
         </div>
-        {error ? <Notice error>{error}</Notice> : !data ? <Notice>Loading profile…</Notice> : <>
+        {error ? <Notice error>{error}</Notice> : !data ? <Notice>Loading profile…</Notice>
+            : data.candidate.canEdit !== true ? <dl>
+                <dt className="text-sm text-slate-600">Position</dt><dd>{display(data.candidate.jobTitle)}</dd>
+            </dl> : <>
             <h3 className="mb-2! font-semibold">Employment division</h3>
             <dl className="mb-4! grid gap-3 sm:grid-cols-3">
                 {Object.entries(divisionLabels).map(([key, label]) =>
