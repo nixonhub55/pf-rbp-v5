@@ -46,6 +46,9 @@ function employeeProfileSync(string $method, array $query, array $input, array $
         throw new ApiError('This candidate is no longer available for profile sync.', 404);
     }
     if (!$candidates[$id]['canEdit']) {
+        if ($method === 'GET') {
+            return ['candidate' => $candidates[$id], 'fields' => [], 'division' => (object) []];
+        }
         throw new ApiError('Only members of this department can make changes.', 403);
     }
     $rows = procedureRows('sp_rpbIdentity', [0, 0, $id, 0, 0, $actor]);

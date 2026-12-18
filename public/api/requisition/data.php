@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-require_once __DIR__ . '/../recruitment-mail.php';
 
 function requisitionValue(array $input, string $key, int $max = 80): string
 {
@@ -116,9 +115,10 @@ function requisitionHasInterviewTemplate(string $position, ?string $employment =
 
 function requisitionCatalogs(): array
 {
+    $recruiters = procedureRows('sp_rbpUserRoles', [2, 0, 0, 0, 0, 0, 0]);
     return [
         'workModes' => requisitionOptions(procedureRows('sp_workmodeMaster', array_fill(0, 7, 0)), 'id', 'type'),
-        'recruiters' => requisitionOptions(procedureRows('sp_rbpUserRoles', [2, 0, 0, 0, 0, 0, 0]), 'code', 'fullName'),
+        'recruiters' => requisitionOptions(array_values(array_column($recruiters, null, 'code')), 'code', 'fullName'),
         'specialists' => requisitionOptions(selectRows("SELECT DISTINCT r.code,
             CONCAT_WS(' ', i.firstName, NULLIF(i.middleName, ''), i.lastName) AS fullName
             FROM rbpUserRoles r JOIN identity i ON i.code = r.code
@@ -290,9 +290,7 @@ function submitRecruitmentRequisition(array $input, array $user, string $mode): 
     } else {
         procedureRows('sp_jobRequestMaster', $params, true);
     }
-    return recruitmentMailResult(['saved' => true], static fn (): array =>
-        recruitmentStaffMail(array_column($approvers, 'identityCode'), 'Position requisition approval requested',
-            "A position requisition ($position) was submitted for approval. Open Position Requisition in Payfactor to review it when your decision is due.", true));
+    return ['saved' => true];
 }
 
 function savePayfactorRequisition(array $params, array $assignments): void
@@ -398,7 +396,7 @@ function recordRequisitionDecision(array $input, array $user): array
     if (!in_array($response, [1, 2], true) || !is_string($comment) || strlen($comment) > 4000) {
         throw new ApiError('Review the approval decision and comment.', 422);
     }
-    $saved = withRequisitionStateLock($id, true, static function (array $rows) use ($id, $response, $comment, $actor, $user): array {
+    return withRequisitionStateLock($id, true, static function (array $rows) use ($id, $response, $comment, $actor, $user): array {
         $current = array_column($rows, null, 'id')[$id] ?? null;
         if ($current === null || (int) $current['status'] !== 0 || !requisitionDecisionDetails($id, $user)['canRespond']) {
             throw new ApiError('This requisition is no longer awaiting your decision.', 409);
@@ -406,13 +404,8 @@ function recordRequisitionDecision(array $input, array $user): array
         procedureRows('sp_rbp_approvel_response', [0, json_encode([[
             'id' => $id, 'responseId' => $response, 'userMsg' => $comment, 'userId' => $actor,
         ]], JSON_THROW_ON_ERROR)], true);
-        return ['recipients' => array_column($rows, 'createdBy'), 'requester' => $current['hrCode'] ?? ''];
+        return ['saved' => true];
     });
-    $decision = $response === 1 ? 'approved' : 'rejected';
-    $message = "An approver $decision position requisition $id. Open Position Requisition in Payfactor to view its current status.";
-    return recruitmentMailResult(['saved' => true], static fn (): array => array_merge(
-        recruitmentStaffMail($saved['recipients'], 'Position requisition approval response', $message),
-        recruitmentStaffMail([$saved['requester']], 'Position requisition approval response', $message, true)));
 }
 
 function requisitionDecisionDetails(string $id, array $user): array

@@ -2,7 +2,7 @@ import { SearchableSelect } from '../shared/SearchableSelect';
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, useApi, type Columns, type Mode, type Row, type Session } from '../app/api';
-import { Action, Confirm, display, EditAvailability, FormActions, Icon, Notice, RecordCards } from '../shared/components';
+import { Action, Confirm, display, FormActions, Icon, Notice, RecordCards } from '../shared/components';
 import { PositionMappingUpload } from './positionMappingUpload';
 
 type Field = {
@@ -111,7 +111,7 @@ export const settingsPages: Record<string, Page> = {
 };
 
 type ListData = { rows: Row[]; editable: boolean };
-type DetailData = { rows?: Row[]; record?: Row; options?: Record<string, Row[]> };
+type DetailData = { rows?: Row[]; record?: Row; options?: Record<string, Row[]>; canEdit?: boolean };
 const fieldClass = 'rbp-field w-full px-3! py-2! text-sm';
 
 export function SettingsPage({ route, session }: { route: string; session: Session }) {
@@ -135,14 +135,17 @@ export function SettingsPage({ route, session }: { route: string; session: Sessi
                 onImported={() => setRevision(value => value + 1)} />}
             {data ? <RecordCards rows={data.rows} summary={summary} columns={integrated && page.integrated ? page.integrated : page.columns}
             action={data.editable && !page.noAdd && <Action action="add" onClick={() => open('-1')} />}
-            rowAction={canOpen ? row => <EditAvailability disabled={row.canEdit === false}>
-                <button type="button" disabled={row.canEdit === false} aria-label={page.fields ? 'Edit' : 'View cost centers'}
+            rowAction={canOpen ? row => {
+                const edit = !!page.fields && row.canEdit !== false;
+                return <button type="button" aria-label={edit ? 'Edit' : 'View'}
                 className="rbp-field grid size-9 place-items-center text-pfcolor"
-                onClick={() => open(String(row[page.id ?? 'id']))}><Icon name={page.fields ? 'bi-pencil' : 'bi-info-circle'} /></button></EditAvailability> : undefined} /> : <Notice>Loading…</Notice>}
+                onClick={() => open(String(row[page.id ?? 'id']))}><Icon name={edit ? 'bi-pencil' : 'bi-eye'} /></button>;
+            } : undefined} /> : <Notice>Loading…</Notice>}
         </>;
     }
     if (!data) return <Notice>Loading…</Notice>;
-    const detailTitle = page.fields ? (id === '-1' ? 'Add record' : 'Edit record') : 'Cost centers for department ' + id;
+    const detailTitle = page.fields ? (id === '-1' ? 'Add record' : data.canEdit === true ? 'Edit record' : 'View record')
+        : 'Cost centers for department ' + id;
     return <>
         <div className="mb-5! flex items-center justify-between gap-3">
             <h2 className="font-semibold text-slate-700">{detailTitle}</h2><Action action="back" onClick={back} />
@@ -150,12 +153,13 @@ export function SettingsPage({ route, session }: { route: string; session: Sessi
         {data.rows && <RecordCards rows={data.rows} columns={integrated ? { code: 'Code', costName: 'Cost center' } :
             { code: 'Code', costName: 'Cost center', location: 'Location', isDefault: 'Default' }} />}
         {data.record && page.fields && <EditSetting key={id} page={page} route={route} id={id} csrf={session.csrf}
-            mode={session.mode} record={data.record} options={data.options ?? {}} back={back} />}
+            mode={session.mode} record={data.record} options={data.options ?? {}} back={back} canEdit={data.canEdit === true} />}
     </>;
 }
 
-function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
-    page: Page; route: string; id: string; csrf: string; mode: Mode; record: Row; options: Record<string, Row[]>; back: () => void;
+function EditSetting({ page, route, id, csrf, mode, record, options, back, canEdit }: {
+    page: Page; route: string; id: string; csrf: string; mode: Mode; record: Row; options: Record<string, Row[]>;
+    back: () => void; canEdit: boolean;
 }) {
     const addingCostCenter = route === 'setupCostCentersDetails' && id === '-1';
     const fields = page.fields!.map(field =>
@@ -207,13 +211,14 @@ function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
     }
     function submit(event: FormEvent) {
         event.preventDefault();
+        if (!canEdit) return;
         if (addingCostCenter && locations.length === 0) return;
         setError('');
         setConfirm(true);
     }
     return <form onSubmit={submit} className="max-w-3xl rounded-xl border border-slate-200 bg-white px-4! py-3! sm:px-6!">
         {record.positionName && <p className="text-sm text-slate-600">{record.positionName}</p>}
-        {fields.map(field => {
+        <fieldset disabled={!canEdit}>{fields.map(field => {
             const value = values[field.key];
             if (addingCostCenter && field.key === 'locationCode') {
                 const choices = new Map((options.locationCode ?? []).map(row => [String(row.code), display(row.location)]));
@@ -276,9 +281,9 @@ function EditSetting({ page, route, id, csrf, mode, record, options, back }: {
                         step={field.kind === 'amount' ? '0.01' : undefined}
                         onChange={event => onValue(field.key, event.target.value)} />}
             </label>;
-        })}
-        <FormActions><Action action="cancel" onClick={back} />
-            <Action action="save" submit disabled={addingCostCenter && locations.length === 0} /></FormActions>
+        })}</fieldset>
+        {canEdit && <FormActions><Action action="cancel" onClick={back} />
+            <Action action="save" submit disabled={addingCostCenter && locations.length === 0} /></FormActions>}
         {confirm && <Confirm title="Save these changes?" onCancel={() => setConfirm(false)} onSave={save} busy={busy} error={error} />}
     </form>;
 }

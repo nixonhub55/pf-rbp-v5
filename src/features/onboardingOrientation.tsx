@@ -1,6 +1,6 @@
 import { SearchableSelect } from '../shared/SearchableSelect';
 import { useState } from 'react';
-import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
+import { api, errorMessage, type Row, useApi } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, Table, Tabs } from '../shared/components';
 
 type Choice = { code: string | number; name: string };
@@ -26,7 +26,9 @@ export function OnboardingOrientation({ csrf }: { csrf: string }) {
         <Tabs labels={['Pending', 'Started']} selected={tab} onSelect={setTab}>
             <Table key={tab} columns={{ fullname: 'Candidate', jobTitle: 'Position' }}
                 rows={data.candidates.filter(row => Number(row.isStarted ?? 0) === tab)}
-                rowAction={row => <Action disabled={row.canEdit !== true} action="save" label="Review orientation" onClick={() => { setNotice(''); setId(String(row.stId)); }} />} />
+                rowAction={row => <Action action={row.canEdit === true ? 'save' : 'view'}
+                    label={row.canEdit === true ? 'Review orientation' : 'View orientation'}
+                    onClick={() => { setNotice(''); setId(String(row.stId)); }} />} />
         </Tabs>
     </>;
 }
@@ -63,23 +65,27 @@ function OrientationForm({ csrf, id, onSave, data }: DetailProps & { data: Orien
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const started = Number(details.isStarted ?? data.candidate.isStarted ?? 0) !== 0;
+    const canEdit = !started && data.candidate.canEdit === true;
     const text = (key: 'startDate' | 'startTime' | 'probationPeriod' | 'orType') =>
         (value: string) => setFields(current => ({ ...current, [key]: value }));
     const toggle = (key: 'contacts' | 'checklist', code: string, checked: boolean) =>
         setFields(current => ({ ...current, [key]: checked ? [...current[key], code] : current[key].filter(value => value !== code) }));
-    async function save(sendApplicantEmail: boolean) {
+    async function save() {
         setBusy(true);
         try {
-            const result = await api<EmailResult>(endpoint, {}, { csrf, body: { id, operation, ...fields, sendApplicantEmail } });
-            onSave(withEmailWarning(operation === 'confirm' ? 'Start date confirmed.' : 'Orientation details saved.', result));
+            await api(endpoint, {}, { csrf, body: { id, operation, ...fields } });
+            onSave(operation === 'confirm' ? 'Start date confirmed.' : 'Orientation details saved.');
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {
             setBusy(false);
         }
     }
-    return <form onSubmit={event => { event.preventDefault(); setError(''); setOperation('save'); }} className="grid gap-4">
-        <fieldset disabled={started} className="grid gap-4 sm:grid-cols-2">
+    return <form onSubmit={event => {
+        event.preventDefault();
+        if (canEdit) { setError(''); setOperation('save'); }
+    }} className="grid gap-4">
+        <fieldset disabled={!canEdit} className="grid gap-4 sm:grid-cols-2">
             <label className="grid gap-1.5">Start date<input type="date" required className={inputClass}
                 value={fields.startDate} onChange={event => text('startDate')(event.target.value)} /></label>
             <label className="grid gap-1.5">Start time<SearchableSelect required className={inputClass} value={fields.startTime}
@@ -105,7 +111,7 @@ function OrientationForm({ csrf, id, onSave, data }: DetailProps & { data: Orien
             {Object.entries({ departmentName: 'Department', workMode: 'Work mode', location: 'Work location', hmName: 'Manager' })
                 .map(([key, label]) => <div key={key}><dt className="text-sm text-slate-600">{label}</dt><dd>{display(details[key])}</dd></div>)}
         </dl>
-        {!started && <FormActions>
+        {canEdit && <FormActions>
             {Boolean(details.startDate) && <Action action="save" label="Confirm start date" onClick={() => {
                 setError('');
                 setOperation('confirm');
@@ -113,7 +119,6 @@ function OrientationForm({ csrf, id, onSave, data }: DetailProps & { data: Orien
             <Action action="save" submit />
         </FormActions>}
         {operation && <Confirm title={operation === 'confirm' ? 'Confirm this start date?' : 'Save orientation details?'}
-            email={operation === 'confirm' ? 'Confirming will email the start date and orientation details to the applicant.' : undefined}
             onCancel={() => setOperation(undefined)} onSave={save} busy={busy} error={error} />}
     </form>;
 }

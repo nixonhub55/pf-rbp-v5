@@ -75,6 +75,7 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
         throw new ApiError('Invalid setup record.', 422);
     }
     $record = [];
+    $canEdit = true;
     if ($id !== '') {
         $list = $load($form);
         if (isset($form['mapping'])) {
@@ -95,14 +96,15 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
         if ($record === []) {
             throw new ApiError('Setup record not found.', 404);
         }
-        if (!setupOwned($user, $form, $id)) {
+        $canEdit = setupOwned($user, $form, $id);
+        if ($method !== 'GET' && !$canEdit) {
             throw new ApiError('Only the record author can edit this record.', 403);
         }
     } elseif (isset($form['mapping'])) {
         throw new ApiError('Select a template before setting up its mapping.', 422);
     }
     if ($section === 'questionMapping') {
-        return screeningMapping($id, $record, $actor, $method, $input, $appMode === 'integrated');
+        return screeningMapping($id, $record, $actor, $method, $input, $appMode === 'integrated') + ['canEdit' => $canEdit];
     }
     $scopes = $record['scopeDepartments'] ?? [];
     if (isset($form['document'])) {
@@ -114,11 +116,12 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
     }
     $existingDepartment = (string) ($scopes[0] ?? recordDepartment($record) ?? '');
     $isRequisitionRule = $form['procedure'] === 'sp_approvalMatrix';
-    $department = $existingDepartment === '0' && !$isRequisitionRule ? '' : $existingDepartment;
+    $viewGlobalChecklist = $section === 'checklists' && !$canEdit && $existingDepartment === '0';
+    $department = $existingDepartment === '0' && !$isRequisitionRule && !$viewGlobalChecklist ? '' : $existingDepartment;
     $hasDepartment = in_array('department', array_column($form['fields'], 'kind'), true);
     $selected = $method === 'POST' ? ($input['values']['department'] ?? '') : ($query['optionDepartment'] ?? $department);
     $departments = $hasDepartment ? setupDepartments() : [];
-    if ($isRequisitionRule) {
+    if ($isRequisitionRule || $viewGlobalChecklist) {
         array_unshift($departments, ['value' => '0', 'label' => 'All departments']);
     }
     if ($hasDepartment && (!is_string($selected)
@@ -135,7 +138,7 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
             (array_column(procedureRows('sp_rpb_department', [1, 0]), null, 'departmentCode')[$selected] ?? []);
     }
     $options = setupOptions($form['fields'], $user, $checklistScope);
-    if ($section === 'checklists' && $appMode === 'integrated' && $selected !== '') {
+    if ($section === 'checklists' && $appMode === 'integrated' && !in_array($selected, ['', '0'], true)) {
         $scope = payfactorRecruitmentScopeOptions($selected);
         $options['centers'] = array_map(static fn (array $option): array =>
             ['value' => substr($option['value'], 3), 'label' => $option['label']], $scope['centers']);
@@ -149,8 +152,10 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
     if ($section === 'checklists' && $id !== '' && $department === $selected) {
         $saved = setupValues($form['fields'], $record, $department);
         foreach (['centers', 'levels', 'workModes', 'employment'] as $kind) {
-            foreach (array_diff($saved[$kind], array_column($options[$kind], 'value')) as $value) {
-                $options[$kind][] = ['value' => $value, 'label' => $value];
+            $missing = array_diff($saved[$kind], array_column($options[$kind], 'value'));
+            foreach ($missing as $value) {
+                $options[$kind][] = ['value' => $value, 'label' => $method === 'GET'
+                    ? savedChecklistScopeLabel($kind, (string) $value) : $value];
             }
         }
     }
@@ -196,7 +201,7 @@ function recruitmentSetup(string $route, array $user, string $method, array $que
             }
             unset($question);
         }
-        return ['title' => $form['title'], 'fields' => $form['fields'], 'optionDepartment' => $user['department'],
+        return ['title' => $form['title'], 'fields' => $form['fields'], 'optionDepartment' => $user['department'], 'canEdit' => $canEdit,
             'values' => $values, 'options' => $options];
     }
     $values = setupValidate($form['fields'], $input['values'] ?? null, $options, $user['department']);
@@ -415,6 +420,23 @@ function setupArray(mixed $value): array
     }
     $decoded = json_decode($value, true);
     return is_array($decoded) ? $decoded : array_values(array_filter(str_getcsv($value), static fn ($part): bool => $part !== ''));
+}
+
+function savedChecklistScopeLabel(string $kind, string $value): string
+{
+    $label = match ($kind) {
+        'centers' => (ctype_digit($value) ? selectRows("SELECT CONCAT_WS(' · ', p.costName, l.location) AS label
+            FROM costCenterMaster c LEFT JOIN costcenter p ON p.costCode = c.code
+            LEFT JOIN locationMaster l ON l.code = c.locationCode WHERE c.id = ? LIMIT 1", [$value])
+            : selectRows('SELECT costName AS label FROM costcenter WHERE costCode = ? LIMIT 1', [$value]))[0]['label'] ?? '',
+        'levels' => str_starts_with($value, 'PF:') ? 'Payfactor level ' . substr($value, 3)
+            : selectRows('SELECT jobCategoryName AS label FROM jobcategory WHERE jobCategoryCode = ? LIMIT 1',
+                [preg_replace('/^\d+-/', '', $value)])[0]['label'] ?? '',
+        'workModes' => selectRows('SELECT type AS label FROM workmodeMaster WHERE code = ? ORDER BY status DESC LIMIT 1',
+            [$value])[0]['label'] ?? '',
+        'employment' => selectRows('SELECT laborName AS label FROM labor WHERE laborCode = ? LIMIT 1', [$value])[0]['label'] ?? '',
+    };
+    return $label !== '' ? $label : $value;
 }
 
 function payfactorRecruitmentScopeOptions(string $department): array

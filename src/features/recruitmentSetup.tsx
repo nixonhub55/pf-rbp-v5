@@ -10,7 +10,7 @@ const control = 'rbp-field w-full px-3! py-2!';
 type Field = { key: string; label: string; kind: string; children: Field[] };
 type Option = { value: string; label: string; group?: string; centers?: string[] };
 type Values = { [key: string]: string | string[] | Values[] };
-type Detail = { optionDepartment: string; title: string; fields: Field[]; values: Values; options: Record<string, Option[]> };
+type Detail = { optionDepartment: string; title: string; fields: Field[]; values: Values; options: Record<string, Option[]>; canEdit: boolean };
 type SetupTab = { key: string; title: string; add: boolean; columns: Columns; rows: Row[] };
 type Selection = { section: string; id: string };
 
@@ -53,7 +53,8 @@ export function RecruitmentSetup({ route, mode, csrf }: { route: string; mode: s
             {preview && <section className="mt-5! grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4!">
                 <header className="flex items-center justify-between gap-3">
                     <h2 className="font-semibold text-pfcolor">{preview.name}</h2>
-                    <Action action="edit" label="Edit template" disabled={record?.canEdit !== true} onClick={() => open(preview.id)} />
+                    <Action action={record?.canEdit === true ? 'edit' : 'view'}
+                        label={record?.canEdit === true ? 'Edit template' : 'View template'} onClick={() => open(preview.id)} />
                 </header>
                 <DocumentPreview title={`Preview of ${preview.name}`} html={preview.html} />
             </section>}
@@ -64,8 +65,9 @@ export function RecruitmentSetup({ route, mode, csrf }: { route: string; mode: s
         <Tabs labels={data.tabs.map(item => item.title)} selected={active} onSelect={setActive}>
             <RecordCards key={tab.key} summary={tab.title} columns={tab.columns}
                 rows={tab.rows} action={tab.add ? <Action action="add" onClick={() => open('')} /> : undefined}
-                rowAction={row => <Action action="edit" label={tab.key.endsWith('Mapping') ? 'Configure mapping' : 'Edit'}
-                    disabled={row.canEdit !== true} onClick={() => open(String(row.id))} />} />
+                rowAction={row => row.id && <Action action={row.canEdit === true ? 'edit' : 'view'}
+                    label={row.canEdit !== true ? 'View' : tab.key.endsWith('Mapping') ? 'Configure mapping' : 'Edit'}
+                    onClick={() => open(String(row.id))} />} />
         </Tabs>
     </>;
 }
@@ -77,7 +79,7 @@ function SetupDetail(props: DetailProps) {
     const { data, error } = useApi<Detail>(endpoint, { route, mode, section, id });
     return <>
         <div className="mb-4! flex items-center justify-between gap-3">
-            <h2 className="font-semibold text-pfcolor">{id ? 'Edit' : 'Add'}{data && ` · ${data.title}`}</h2>
+            <h2 className="font-semibold text-pfcolor">{id ? data?.canEdit ? 'Edit' : 'View' : 'Add'}{data && ` · ${data.title}`}</h2>
             <Action action="back" onClick={onBack} />
         </div>
         {error ? <Notice error>{error}</Notice> : !data ? <Notice>Loading editor…</Notice> : <SetupForm data={data} {...props} />}
@@ -117,10 +119,12 @@ function SetupForm({ data, route, mode, section, id, csrf, onBack, onSaved }: De
     }
     return <form className="grid gap-4" onSubmit={event => {
         event.preventDefault();
+        if (!data.canEdit) return;
         setError('');
         setConfirm(true);
     }}>
-        <SetupFields fields={fields} options={formOptions} values={values} onChange={next => setValues(current =>
+        <fieldset className="grid gap-4" disabled={!data.canEdit}>
+        <SetupFields fields={fields} options={formOptions} values={values} readOnly={!data.canEdit} onChange={next => setValues(current =>
             current.department !== next.department ? { ...next,
                 ...Object.fromEntries(data.fields.filter(field => ['center','centers','approvers','stages','positions',
                     ...(section === 'tracks' || section === 'checklists' ? ['workModes','levels'] : []),
@@ -135,8 +139,10 @@ function SetupForm({ data, route, mode, section, id, csrf, onBack, onSaved }: De
             types={data.options.screenMode ?? []}
             questions={(values.questions ?? []) as Values[]}
             onChange={questions => setValues(current => ({ ...current, questions }))} />}
-         {scoped.error && loadingOptions && <Notice error>{scoped.error}</Notice>}
-        <FormActions><Action action="cancel" onClick={onBack} /><Action action="save" submit disabled={loadingOptions} /></FormActions>
+        </fieldset>
+        {scoped.error && loadingOptions && <Notice error>{scoped.error}</Notice>}
+        {data.canEdit && <FormActions><Action action="cancel" onClick={onBack} />
+            <Action action="save" submit disabled={loadingOptions} /></FormActions>}
         {confirm && <Confirm title="Save these changes?" onCancel={() => setConfirm(false)} onSave={save} busy={busy} error={error} />}
     </form>;
 }
@@ -207,7 +213,7 @@ const mappingFields = { centers: 'Cost centers', level: 'Levels', empType: 'Empl
 type MappingKey = keyof typeof mappingFields;
 type MappingGroup = { department: string } & Record<MappingKey, string[]>;
 type MappingDepartment = { code: string; name: string } & Record<MappingKey, Option[]>;
-type MappingDetail = { name: string; departments: MappingDepartment[]; mapping: MappingGroup[] };
+type MappingDetail = { name: string; departments: MappingDepartment[]; mapping: MappingGroup[]; canEdit: boolean };
 const mappingKeys = Object.keys(mappingFields) as MappingKey[];
 
 function ScreeningMappingDetail(props: DetailProps) {
@@ -215,7 +221,8 @@ function ScreeningMappingDetail(props: DetailProps) {
     const { data, error } = useApi<MappingDetail>(endpoint, { id, route, section, mode });
     return <section className="grid gap-4">
         <header className="flex items-center justify-between gap-3">
-            <h2 className="font-semibold text-pfcolor">{data ? `Configure mapping · ${data.name}` : 'Configure mapping'}</h2>
+            <h2 className="font-semibold text-pfcolor">{data
+                ? `${data.canEdit ? 'Configure' : 'View'} mapping · ${data.name}` : 'Mapping'}</h2>
             <Action action="back" onClick={onBack} />
         </header>
         {error ? <Notice error>{error}</Notice> : data ? <ScreeningMappingForm {...props} data={data} /> : <Notice>Loading mapping…</Notice>}
@@ -247,8 +254,11 @@ function ScreeningMappingForm({ data, id, route, section, mode, csrf, onBack, on
         }
     }
     return <form className="grid gap-4" onSubmit={event => {
-        event.preventDefault(); setError(''); setConfirm(true);
+        event.preventDefault();
+        if (!data.canEdit) return;
+        setError(''); setConfirm(true);
     }}>
+        <fieldset className="grid gap-4" disabled={!data.canEdit}>
         <fieldset className="grid gap-2 rounded-lg border border-slate-200 p-4!">
             <legend className="px-2! font-semibold">Departments</legend>
             <input className={control} type="search" aria-label="Search departments" placeholder="Search departments…"
@@ -270,7 +280,8 @@ function ScreeningMappingForm({ data, id, route, section, mode, csrf, onBack, on
                 departments={data.departments.filter(department => selected.has(department.code))}
                 selected={selected} onChange={(department, codes) => update(department, kind, codes)} />)}
         </div>}
-        <FormActions><Action action="cancel" onClick={onBack} /><Action action="save" submit /></FormActions>
+        </fieldset>
+        {data.canEdit && <FormActions><Action action="cancel" onClick={onBack} /><Action action="save" submit /></FormActions>}
         {confirm && <Confirm title={mapping.length ? 'Save this screening mapping?' : 'Clear all mappings for this question set?'} busy={busy} error={error}
             warning={mapping.length ? undefined : 'This question set will be unassigned from every mapped position.'}
             onCancel={() => setConfirm(false)} onSave={save} />}
@@ -313,20 +324,21 @@ function isMulti(kind: string) {
     return ['centers', 'levels', 'workModes', 'employment', 'stages', 'scorecards', 'positions', 'taskItems', 'lines'].includes(kind);
 }
 
-function SetupFields({ fields, values, options, onChange }: {
-    fields: Field[]; values: Values; options: Detail['options']; onChange: (values: Values) => void;
+function SetupFields({ fields, values, options, onChange, readOnly = false }: {
+    fields: Field[]; values: Values; options: Detail['options']; onChange: (values: Values) => void; readOnly?: boolean;
 }) {
     return <div className="grid gap-4 sm:grid-cols-2">
         {fields.map(field => <SetupField key={field.key} field={field} value={values[field.key] ?? initialValue(field)}
-            options={options} sibling={values.code} onChange={value => onChange({
+            options={options} sibling={values.code} readOnly={readOnly} onChange={value => onChange({
                 ...values, [field.key]: value,
                 ...(field.kind === 'taskGroup' ? { items: [] } : {}),
             })} />)}
     </div>;
 }
 
-function SetupField({ field, value, options, sibling, onChange }: {
-    field: Field; value: Values[string]; options: Detail['options']; sibling?: Values[string]; onChange: (value: Values[string]) => void;
+function SetupField({ field, value, options, sibling, onChange, readOnly }: {
+    field: Field; value: Values[string]; options: Detail['options']; sibling?: Values[string];
+    onChange: (value: Values[string]) => void; readOnly: boolean;
 }) {
     const [filter, setFilter] = useState('');
     const [starter, setStarter] = useState('');
@@ -344,35 +356,49 @@ function SetupField({ field, value, options, sibling, onChange }: {
         return <fieldset className="grid gap-3 rounded-lg border border-slate-200 p-4! sm:col-span-2">
             <legend className="px-2! font-semibold">{label}</legend>
             {rows.map((item, index) => <section key={index} className="grid gap-3 rounded-md border border-slate-200 p-3!">
-                <SetupFields fields={field.children} values={item} options={uniqueGroups ? { ...options,
+                <SetupFields fields={field.children} values={item} readOnly={readOnly} options={uniqueGroups ? { ...options,
                     taskGroup: (options.taskGroup ?? []).filter(option => option.value === item.code || !selectedGroups.has(option.value)),
                 } : approverField ? { ...options,
                     approver: (options.approver ?? []).filter(option =>
                         option.value === item[approverField.key] || !selectedApprovers.has(option.value)),
                 } : options}
                     onChange={update => onChange(rows.map((row, position) => position === index ? update : row))} />
-                <FormActions><Action action="delete" label={uniqueGroups ? 'Remove group' : 'Remove item'}
-                    onClick={() => onChange(rows.filter((_, position) => position !== index))} /></FormActions>
+                {!readOnly && <FormActions><Action action="delete" label={uniqueGroups ? 'Remove group' : 'Remove item'}
+                    onClick={() => onChange(rows.filter((_, position) => position !== index))} /></FormActions>}
             </section>)}
-            <div><Action action="add" label={uniqueGroups ? 'Add task group' : 'Add item'} disabled={!canAdd} onClick={() => onChange([...rows,
-                Object.fromEntries(field.children.map(child => [child.key, initialValue(child)]))])} /></div>
+            {!readOnly && <div><Action action="add" label={uniqueGroups ? 'Add task group' : 'Add item'} disabled={!canAdd} onClick={() => onChange([...rows,
+                Object.fromEntries(field.children.map(child => [child.key, initialValue(child)]))])} /></div>}
         </fieldset>;
     }
     if (kind === 'html') return <fieldset className="grid gap-3 sm:col-span-2">
         <legend className="mb-2! font-semibold">{label}</legend>
+        {readOnly ? <DocumentPreview title={label} html={text} /> : <>
         {!text && <TemplateGallery formats={documentFormats} searchable={false} onSelect={format => {
             setStarter(format.id);
             onChange(format.html);
         }} />}
         <DocumentEditor key={starter} label={label} initialHtml={text} fields={options.documentFields} onChange={onChange} />
+        </>}
     </fieldset>;
-    if (kind === 'singleCenter') return <label className="grid gap-1.5 text-sm font-medium">Cost center
-        <SearchableSelect className={control} required value={Array.isArray(value) && value.length === 1 ? String(value[0]) : ''}
-            onChange={event => onChange(event.target.value ? [event.target.value] : [])}>
-            <option value="">Select a cost center</option>
-            {options.centers?.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </SearchableSelect>
-    </label>;
+    if (kind === 'singleCenter') {
+        const centers = options.centers ?? [];
+        const saved = Array.isArray(value) ? value.map(String) : [];
+        const savedLabel = saved.map(code => centers.find(option => option.value === code)?.label ?? code).join(', ');
+        if (readOnly) return <dl className="grid gap-1.5 text-sm">
+            <dt className="font-medium">Cost center</dt><dd>{savedLabel || '—'}</dd>
+        </dl>;
+        const selected = saved.length === 1 ? saved[0] : '';
+        return <label className="grid gap-1.5 text-sm font-medium">Cost center
+            <SearchableSelect className={control} required value={selected}
+                onChange={event => onChange(event.target.value ? [event.target.value] : [])}>
+                <option value="">Select a cost center</option>
+                {selected && !centers.some(option => option.value === selected) &&
+                    <option value={selected} disabled>{selected} (saved)</option>}
+                {centers.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </SearchableSelect>
+            {saved.length > 1 && <span>Saved cost centers: {savedLabel}</span>}
+        </label>;
+    }
     if (isMulti(kind) && kind !== 'lines') {
         const checked = value as string[];
         const available = (choices ?? []).filter(option => kind !== 'taskItems' || option.group === sibling);

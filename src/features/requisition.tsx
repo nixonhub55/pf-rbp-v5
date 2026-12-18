@@ -1,6 +1,6 @@
 import { SearchableSelect } from '../shared/SearchableSelect';
 import { useEffect, useState } from 'react';
-import { api, errorMessage, type Columns, type EmailResult, type Mode, type Row, useApi, withEmailWarning } from '../app/api';
+import { api, errorMessage, type Columns, type Mode, type Row, useApi } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, Table, Tabs } from '../shared/components';
 
 type Option = { value: string; label: string; prompt?: string };
@@ -99,10 +99,10 @@ function RequisitionDetails({ catalog, mapping, position, csrf, mode, onClose, o
         setBusy(true);
         setError('');
         try {
-            const result = await api<EmailResult>(endpoint, {}, {
+            await api(endpoint, {}, {
                 csrf, body: { position, ...fields, specialApprover: specialApprover?.value ?? '', recruiters },
             });
-            onSaved(withEmailWarning('Requisition submitted for approval.', result));
+            onSaved('Requisition submitted for approval.');
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {
@@ -351,8 +351,8 @@ function ApprovalDecision({ id, row, columns, csrf, onBack, onSaved }: {
         setBusy(true);
         setError('');
         try {
-            const result = await api<EmailResult>(endpoint, {}, { csrf, body: { operation: 'decision', id, response, comment } });
-            onSaved(withEmailWarning('Approval decision saved.', result));
+            await api(endpoint, {}, { csrf, body: { operation: 'decision', id, response, comment } });
+            onSaved('Approval decision saved.');
         } catch (failure) {
             setError(errorMessage(failure));
         } finally {

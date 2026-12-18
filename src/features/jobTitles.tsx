@@ -52,7 +52,8 @@ export function JobTitlesWorkspace({ session }: { session: Session }) {
                             .filter(([key]) => key !== 'title' && key !== 'code').map(([key, label]) =>
                                 <div key={key}><dt className="text-xs text-slate-600">{label}</dt>
                                     <dd>{display(row[key])}</dd></div>)}</dl>
-                        {standalone && <Action disabled={row.canEdit !== true} action="edit" label="Manage job title"
+                        {standalone && <Action action={row.canEdit === true ? 'edit' : 'view'}
+                            label={row.canEdit === true ? 'Manage job title' : 'View job title'}
                             onClick={() => open(String(row.code))} />}
                     </li>)}
             </ul>
@@ -63,27 +64,30 @@ export function JobTitlesWorkspace({ session }: { session: Session }) {
 type DetailProps = { code: string; csrf: string; onBack: () => void; onSaved: (message: string) => void };
 
 function JobTitleDetail(props: DetailProps) {
-    const { data, error } = useApi<{ references: References; mappings: Mapping[] }>(endpoint, { code: props.code });
+    const { data, error } = useApi<{ references: References; mappings: Mapping[]; canEdit: boolean }>(endpoint, { code: props.code });
     const [index, setIndex] = useState(0);
     return <>
         <div className="mb-4! flex items-center justify-between gap-3">
-            <h2 className="font-semibold text-pfcolor">{props.code ? `Manage job title · ${props.code}` : 'Add job title'}</h2>
+            <h2 className="font-semibold text-pfcolor">{props.code
+                ? `${data?.canEdit ? 'Manage' : 'View'} job title · ${props.code}` : 'Add job title'}</h2>
             <Action action="back" onClick={props.onBack} />
         </div>
         {error ? <Notice error>{error}</Notice> : !data ? <Notice>Loading job title details…</Notice> : <>
-            {data.mappings.length > 1 && <label className="mb-4! grid gap-1.5 text-sm font-medium">Mapping to edit
+            {data.mappings.length > 1 && <label className="mb-4! grid gap-1.5 text-sm font-medium">Mapping
                 <SearchableSelect className="rbp-field px-3! py-2!" value={index} onChange={event => setIndex(Number(event.target.value))}>
                     {data.mappings.map((item, i) => <option key={i} value={i}>
                         {[item.familyCode, item.levelCode, item.empTypeCode, item.centerId].join(' / ')}
                     </option>)}
                 </SearchableSelect>
             </label>}
-            <JobTitleForm key={index} {...props} references={data.references} mapping={data.mappings[index]} />
+            <JobTitleForm key={index} {...props} references={data.references} mapping={data.mappings[index]} canEdit={data.canEdit} />
         </>}
     </>;
 }
 
-function JobTitleForm({ mapping, references, code, csrf, onBack, onSaved }: DetailProps & { mapping?: Mapping; references: References }) {
+function JobTitleForm({ mapping, references, code, csrf, onBack, onSaved, canEdit }: DetailProps & {
+    mapping?: Mapping; references: References; canEdit: boolean;
+}) {
     const original = Object.fromEntries(Object.keys(empty).map(key =>
         [key, String(mapping?.[key as keyof Mapping] ?? '')])) as Mapping;
     const [data, setData] = useState(original);
@@ -109,8 +113,8 @@ function JobTitleForm({ mapping, references, code, csrf, onBack, onSaved }: Deta
             setBusy(false);
         }
     }
-    return <form onSubmit={event => { event.preventDefault(); prepare('save'); }}>
-        <div className="grid gap-4 sm:grid-cols-2">
+    return <form onSubmit={event => { event.preventDefault(); if (canEdit) prepare('save'); }}>
+        <fieldset className="grid gap-4 sm:grid-cols-2" disabled={!canEdit}>
             <label className="grid gap-1.5 text-sm font-medium">Title
                 <input className={controls} required maxLength={50} value={data.title}
                     onChange={event => setData({ ...data, title: event.target.value })} />
@@ -134,12 +138,12 @@ function JobTitleForm({ mapping, references, code, csrf, onBack, onSaved }: Deta
                     </SearchableSelect>
                 </label>;
             })}
-        </div>
-        <div className="mt-4!"><FormActions>
+        </fieldset>
+        {canEdit && <div className="mt-4!"><FormActions>
             <Action action="cancel" onClick={onBack} />
             <Action action="save" submit />
             {code && <Action action="delete" onClick={() => prepare('delete')} />}
-        </FormActions></div>
+        </FormActions></div>}
         {action && <Confirm title={action === 'delete' ? 'Delete this job title and all its mappings?' : 'Save this job title?'}
             warning={action === 'delete' ? 'The job title and its mappings will be removed.' : undefined}
             onCancel={() => setAction(undefined)} onSave={save} busy={busy} error={failure} />}

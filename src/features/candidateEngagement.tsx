@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
+import { api, errorMessage, type Row, useApi } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, Table, Tabs } from '../shared/components';
 
 const endpoint = 'candidate-engagement';
@@ -7,7 +7,7 @@ const route = 'candidateEngagement';
 const columns = { fullname: 'Candidate', channelName: 'Channel', jobFamilyName: 'Family',
     title: 'Position', aging: 'Aging', status: 'Status' };
 type Detail = { candidate: Row; touchPoints: Row[]; logs: Row[]; heat: number; eligibilityRemarks: string };
-type Change = { title: string; body: object; applicantUpdate?: boolean; warning?: string };
+type Change = { title: string; body: object; isDecision?: boolean; warning?: string };
 const field = 'rbp-field w-full px-3! py-2!';
 
 export function CandidateEngagement({ csrf }: { csrf: string }) {
@@ -43,15 +43,15 @@ function CandidateDetail({ id, csrf, onBack, onDecision }: { id: string; csrf: s
         setFailure('');
         setPending(change);
     }
-    async function save(sendApplicantEmail: boolean) {
+    async function save() {
         if (!pending || busy) return;
         setBusy(true);
         try {
-            const result = await api<EmailResult>(endpoint, { route }, { csrf, body: { ...pending.body, id, sendApplicantEmail } });
+            await api(endpoint, { route }, { csrf, body: { ...pending.body, id } });
             setPending(undefined);
-            if (pending.applicantUpdate) {
+            if (pending.isDecision) {
                 window.dispatchEvent(new Event('rbp-requisition-changed'));
-                onDecision(withEmailWarning('Candidate engagement decision saved.', result));
+                onDecision('Candidate engagement decision saved.');
             } else {
                 setRevision(current => current + 1);
             }
@@ -86,7 +86,6 @@ function CandidateDetail({ id, csrf, onBack, onDecision }: { id: string; csrf: s
                         })} />} />}
             </Tabs>}
             {pending && <Confirm title={pending.title} warning={pending.warning}
-                email={pending.applicantUpdate ? 'Confirming will email this decision to the applicant.' : undefined}
                 onCancel={() => setPending(undefined)} onSave={save} busy={busy} error={failure} />}
         </section>
     </dialog>;
@@ -115,7 +114,7 @@ function EngagementOverview({ data, onConfirm }: { data: Detail; onConfirm: (cha
             {(['Approve applicant', 'Drop', 'Park'] as const).map((label, index) =>
                 <Action key={label} action={index === 1 ? 'delete' : index === 0 ? 'save' : 'view'} label={label}
                     disabled={!heat || (index === 0 && !remarks.trim())} onClick={() => onConfirm({
-                        title: `${label}?`, applicantUpdate: true, body: { operation: 'decision', decision: index + 1, heat, remarks },
+                        title: `${label}?`, isDecision: true, body: { operation: 'decision', decision: index + 1, heat, remarks },
                     })} />)}
         </FormActions>
     </div>;

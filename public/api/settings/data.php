@@ -55,17 +55,13 @@ function settings(string $route, string $mode, array $user, string $method, arra
             return ['rows' => array_map(static fn (array $row): array =>
                 ['canEdit' => settingAuthorAccess('positions', (string) $row['code'], $user)] + $row, $rows), 'editable' => true];
         }
-        if ($id !== '-1') {
-            if (!settingAuthorAccess('positions', $id, $user)) {
-                throw new ApiError('Only the record author can make changes.', 403);
-            }
-        }
         $record = $rows[0] ?? throw new ApiError('Position not found.', 404);
         if (trim((string) ($record['departmentCode'] ?? '')) === '0') {
             $record['departmentCode'] = '';
         }
         return [
             'record' => $record,
+            'canEdit' => $id === '-1' || settingAuthorAccess('positions', $id, $user),
             'options' => [
                 'departmentCode' => standaloneDepartmentRows(),
                 'trackValue' => procedureRows('sp_familyTrack', [0]),
@@ -102,9 +98,6 @@ function settings(string $route, string $mode, array $user, string $method, arra
     if ($record === null) {
         throw new ApiError('Setting not found.', 404);
     }
-    if ($numericId !== -1 && !settingAuthorAccess($section, (string) $numericId, $user)) {
-        throw new ApiError('Only the record author can make changes.', 403);
-    }
     $options = match ($section) {
         'employment' => ['code' => procedureRows('sp_pf_mapping_txt_and_value', [3])],
         'locations' => [
@@ -120,7 +113,8 @@ function settings(string $route, string $mode, array $user, string $method, arra
         ],
         default => [],
     };
-    return ['record' => $record, 'options' => (object) $options];
+    return ['record' => $record, 'options' => (object) $options,
+        'canEdit' => $numericId === -1 || settingAuthorAccess($section, (string) $numericId, $user)];
 }
 
 function settingAuthorAccess(string $section, string $id, array $user): bool
@@ -183,15 +177,13 @@ function integratedSettings(string $section, bool $detail, string $id): array
     };
 }
 
-function payfactorSalaryDepartment(string $actor): string
+function requirePayfactorSalaryAccess(string $actor): void
 {
     $roles = procedureRows('sp_rbpUserRoles', [11, 0, 0, 0, 0, 0, $actor]);
     $role = end($roles) ?: [];
-    $department = trim((string) ($role['departmentCode'] ?? ''));
-    if ((int) ($role['roleId'] ?? 0) !== 100001 || in_array($department, ['', '0'], true)) {
-        throw new ApiError('An active Staff role with a department is required to manage salary bands.', 403);
+    if ((int) ($role['roleId'] ?? 0) !== 100001) {
+        throw new ApiError('An active Staff role is required to manage salary bands.', 403);
     }
-    return $department;
 }
 
 function settingText(array $values, string $key, int $max, bool $required = false): string
@@ -261,14 +253,14 @@ function postingChannelSettings(bool $detail, string $id, array $user): array
             ['canEdit' => settingAuthorAccess('posting-channels', (string) $row['id'], $user)] + $row, $rows), 'editable' => true];
     }
     if ($id === '-1') {
-        return ['record' => (object) []];
+        return ['record' => (object) [], 'canEdit' => true];
     }
     $record = selectRows('SELECT id, code, chanel, defaultExpiry, postType, applyMethod, postingKits, status, createdBy
         FROM postChanelMaster WHERE id = ? LIMIT 1', [$id])[0] ?? null;
     if ($record === null) {
         throw new ApiError('Posting channel not found.', 404);
     }
-    requireRecordAuthor($user, $record['createdBy']);
+    $canEdit = isRecordAuthor($user, $record['createdBy']);
     $kits = json_decode($record['postingKits'], true);
     foreach (POSTING_CHANNEL_KITS as $kit) {
         $record[$kit] = is_array($kits) && in_array($kit, $kits, true) ? '1' : '0';
@@ -276,7 +268,7 @@ function postingChannelSettings(bool $detail, string $id, array $user): array
     unset($record['postingKits'], $record['createdBy']);
     $record['postType'] ??= '';
     $record['applyMethod'] ??= '';
-    return ['record' => $record];
+    return ['record' => $record, 'canEdit' => $canEdit];
 }
 
 function savePostingChannel(string $id, array $input, string $actor): void

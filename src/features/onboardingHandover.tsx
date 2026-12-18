@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, errorMessage, type EmailResult, type Row, useApi, withEmailWarning } from '../app/api';
+import { api, errorMessage, type Row, useApi } from '../app/api';
 import { Action, Confirm, display, FormActions, Notice, SummaryCards, Table, Tabs } from '../shared/components';
 import { DocumentEditor } from '../shared/DocumentEditor';
 import { TemplateGallery, type DocumentFormat } from '../shared/TemplateGallery';
@@ -28,7 +28,7 @@ export function OnboardingHandover({ route, csrf }: { route: string; csrf: strin
     const columns = { fullname: 'Candidate', jobTitle: 'Position', source: 'Source', recruiter: 'Recruiter',
         offPckgResponseCode: 'Offer response' };
     const queue = <Table key="queue" columns={columns} rows={data.candidates.map(row => ({ ...row, offPckgResponseCode: 'Accepted' }))}
-        rowAction={row => <Action disabled={row.canEdit !== true} action="view" label="Review checklist"
+        rowAction={row => <Action action="view" label={row.canEdit === true ? 'Review checklist' : 'View checklist'}
             onClick={() => { setMessage(''); setId(String(row.stId)); }} />} />;
     return <>
         {message && <Notice>{message}</Notice>}
@@ -57,13 +57,13 @@ function Checklist({ id, route, csrf, onBack, onReady }: {
         setFailure('');
         setOperation({ operation: 'status', code, name, status });
     }
-    async function save(sendApplicantEmail: boolean) {
+    async function save() {
         setBusy(true);
         try {
-            const result = await api<EmailResult>(endpoint, { route }, { csrf, body: { id, ...operation, sendApplicantEmail } });
+            await api(endpoint, { route }, { csrf, body: { id, ...operation } });
             if (operation?.operation === 'ready') {
                 window.dispatchEvent(new Event('rbp-requisition-changed'));
-                onReady(withEmailWarning(data?.editable ? 'Candidate handed over to onboarding.' : 'Candidate marked ready for Day 1.', result));
+                onReady(data?.editable ? 'Candidate handed over to onboarding.' : 'Candidate marked ready for Day 1.');
             } else {
                 setOperation(undefined);
                 setRevision(current => current + 1);
@@ -103,7 +103,7 @@ function Checklist({ id, route, csrf, onBack, onReady }: {
                         } : undefined} />
                 </Tabs>
             </>}
-        {data && (group || route === 'handoverDashaboard') && <FormActions>
+        {data?.candidate.canEdit === true && (group || route === 'handoverDashaboard') && <FormActions>
             {route === 'handoverDashaboard' && <Action action="add" label="Generate welcome package"
                 onClick={() => setShowWelcomePackage(true)} />}
             {group && (data.readyBlockedReason ? (
@@ -114,7 +114,6 @@ function Checklist({ id, route, csrf, onBack, onReady }: {
             ) : <Action action="save" label={label} onClick={() => { setFailure(''); setOperation({ operation: 'ready' }); }} />)}
         </FormActions>}
         {operation && <Confirm title={operation.operation === 'ready' ? `${label}?` : 'Save checklist status?'}
-            email={operation.operation === 'ready' ? 'Confirming will email this onboarding update to the applicant.' : undefined}
             onCancel={() => setOperation(undefined)} onSave={save} busy={busy} error={failure} />}
     </>;
 }
